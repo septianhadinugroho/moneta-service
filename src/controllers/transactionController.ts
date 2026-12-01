@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import prisma from '../config/db.js';
+import { getCustomDateRange, getMonthDateRange } from '../utils/dateRange.js';
 
 // 1. GET TRANSACTIONS (WITH SEARCH, FILTER & PAGINATION)
 export const getTransactions = async (req: Request, res: Response): Promise<void> => {
@@ -12,6 +13,7 @@ export const getTransactions = async (req: Request, res: Response): Promise<void
     search, 
     startDate, 
     endDate, 
+    tzOffset,
     page = 1, 
     limit = 10 
   } = req.query;
@@ -41,19 +43,10 @@ export const getTransactions = async (req: Request, res: Response): Promise<void
     }
 
     if (startDate && endDate) {
-      const start = new Date(String(startDate));
-      start.setHours(0, 0, 0, 0);
-
-      const end = new Date(String(endDate));
-      end.setHours(23, 59, 59, 999);
-
+      const { start, end } = getCustomDateRange(String(startDate), String(endDate), tzOffset);
       whereCondition.date = { gte: start, lte: end };
     } else if (month && year) {
-      const m = Number(month);
-      const y = Number(year);
-      const startOfMonth = new Date(y, m - 1, 1, 0, 0, 0, 0);
-      const endOfMonth = new Date(y, m, 0, 23, 59, 59, 999);
-
+      const { startDate: startOfMonth, endDate: endOfMonth } = getMonthDateRange(month, year, tzOffset);
       whereCondition.date = { gte: startOfMonth, lte: endOfMonth };
     }
 

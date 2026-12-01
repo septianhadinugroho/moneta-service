@@ -1,16 +1,18 @@
 import { Request, Response } from 'express';
 import prisma from '../config/db.js';
+import { getMonthDateRange } from '../utils/dateRange.js';
 
 // GET BUDGETS WITH USAGE PROGRESS
 export const getBudgets = async (req: Request, res: Response): Promise<void> => {
   const userId = (req as any).user.id;
-  const { month, year } = req.query;
+  const { month, year, tzOffset } = req.query;
 
-  const targetMonth = month ? Number(month) : new Date().getMonth() + 1;
-  const targetYear = year ? Number(year) : new Date().getFullYear();
-
-  const startDate = new Date(targetYear, targetMonth - 1, 1);
-  const endDate = new Date(targetYear, targetMonth, 0, 23, 59, 59);
+  const {
+    month: targetMonth,
+    year: targetYear,
+    startDate,
+    endDate,
+  } = getMonthDateRange(month, year, tzOffset);
 
   try {
     const budgets = await prisma.budget.findMany({

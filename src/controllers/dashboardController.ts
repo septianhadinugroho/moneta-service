@@ -1,17 +1,17 @@
 import { Request, Response } from 'express';
 import prisma from '../config/db.js';
+import { getMonthDateRange } from '../utils/dateRange.js';
 
 export const getDashboardSummary = async (req: Request, res: Response): Promise<void> => {
   const userId = (req as any).user.id;
-  const { month, year } = req.query;
+  const { month, year, tzOffset } = req.query;
 
-  const now = new Date();
-  const currentMonth = month ? Number(month) : now.getMonth() + 1;
-  const currentYear = year ? Number(year) : now.getFullYear();
-
-  // Buat Rentang Tanggal Awal dan Akhir Bulan (Sesuai UTC/Local)
-  const startDate = new Date(currentYear, currentMonth - 1, 1);
-  const endDate = new Date(currentYear, currentMonth, 0, 23, 59, 59, 999);
+  const {
+    month: currentMonth,
+    year: currentYear,
+    startDate,
+    endDate,
+  } = getMonthDateRange(month, year, tzOffset);
 
   try {
     // 1. Total Net Worth dari seluruh wallet user (Saldo riil saat ini)
