@@ -22,38 +22,48 @@ export const getBudgets = async (req: Request, res: Response): Promise<void> => 
       },
     });
 
-    // Hitung pengeluaran aktual per kategori pada bulan tersebut
-    const budgetProgress = await Promise.all(
-      budgets.map(async (budget) => {
-        const spentAggregate = await prisma.transaction.aggregate({
-          where: {
-            userId,
-            categoryId: budget.categoryId,
-            type: 'EXPENSE',
-            date: { gte: startDate, lte: endDate },
-          },
-          _sum: { amount: true },
-        });
+    // Hitung pengeluaran aktual per kategori pada bulan tersebut dalam 1 query groupBy
+    const categoryIds = budgets.map((b) => b.categoryId);
+    const spentGroups =
+      categoryIds.length > 0
+        ? await prisma.transaction.groupBy({
+            by: ['categoryId'],
+            where: {
+              userId,
+              categoryId: { in: categoryIds },
+              type: 'EXPENSE',
+              date: { gte: startDate, lte: endDate },
+            },
+            _sum: { amount: true },
+          })
+        : [];
 
-        const spent = Number(spentAggregate._sum.amount || 0);
-        const limit = Number(budget.limitAmount);
-        const percentage = limit > 0 ? Math.min(Math.round((spent / limit) * 100), 100) : 0;
+    const spentByCategory = new Map<number, number>();
+    spentGroups.forEach((group) => {
+      if (group.categoryId !== null) {
+        spentByCategory.set(group.categoryId, Number(group._sum.amount || 0));
+      }
+    });
 
-        return {
-          id: budget.id,
-          categoryId: budget.categoryId,
-          category: budget.category,
-          limitAmount: limit,
-          spentAmount: spent,
-          usedAmount: spent,
-          remainingAmount: limit - spent,
-          percentage,
-          isOverBudget: spent > limit,
-          month: budget.month,
-          year: budget.year,
-        };
-      })
-    );
+    const budgetProgress = budgets.map((budget) => {
+      const spent = spentByCategory.get(budget.categoryId) || 0;
+      const limit = Number(budget.limitAmount);
+      const percentage = limit > 0 ? Math.min(Math.round((spent / limit) * 100), 100) : 0;
+
+      return {
+        id: budget.id,
+        categoryId: budget.categoryId,
+        category: budget.category,
+        limitAmount: limit,
+        spentAmount: spent,
+        usedAmount: spent,
+        remainingAmount: limit - spent,
+        percentage,
+        isOverBudget: spent > limit,
+        month: budget.month,
+        year: budget.year,
+      };
+    });
 
     res.status(200).json({ success: true, data: budgetProgress });
   } catch (error: any) {

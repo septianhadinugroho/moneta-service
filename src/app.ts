@@ -13,11 +13,16 @@ import reportRouter from './routes/reportRoutes.js';
 import goalRoutes from './routes/goalRoutes.js';
 import subscriptionRoutes from './routes/subscriptionRoutes.js';
 import debtRoutes from './routes/debtRoutes.js';
+import notificationRoutes from './routes/notificationRoutes.js';
+import { startBillReminderScheduler } from './services/pushService.js';
 
 dotenv.config();
 
 const app: Application = express();
 const PORT = process.env.PORT || 3000;
+
+// Percayai reverse proxy (Vercel/Nginx/Railway) agar rate limiter membaca IP client yang benar
+app.set('trust proxy', 1);
 
 // 1. Security Headers via Helmet
 app.use(helmet());
@@ -74,6 +79,7 @@ app.use('/api/reports', reportRouter);
 app.use('/api/goals', goalRoutes);
 app.use('/api/subscriptions', subscriptionRoutes);
 app.use('/api/debts', debtRoutes);
+app.use('/api/notifications', notificationRoutes);
 
 // 6. 404 Handler untuk Route Tidak Ditemukan
 app.use((req: Request, res: Response) => {
@@ -94,6 +100,7 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
 
 app.listen(PORT, () => {
   console.log(`Server running securely on http://localhost:${PORT}`);
+  startBillReminderScheduler();
 });
 
 export default app;

@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import prisma from '../config/db.js';
+import { OwnershipError, verifyUserWallet } from '../utils/ownership.js';
+import { sendTransactionNotification } from '../services/pushService.js';
 
 // HELPER: Memastikan Kategori Sistem Utang/Piutang selalu ada
 const getSystemDebtCategory = async (
@@ -52,19 +52,34 @@ export const getDebts = async (req: Request, res: Response) => {
       orderBy: { createdAt: 'desc' },
     });
 
-    const allUserDebts = await prisma.debt.findMany({ where: { userId } });
-
     let totalLoanRemaining = 0;
     let totalDebtRemaining = 0;
 
-    allUserDebts.forEach((item) => {
-      const remaining = Number(item.amount) - Number(item.paidAmount);
-      if (item.type === 'LOAN') {
-        totalLoanRemaining += remaining;
-      } else {
-        totalDebtRemaining += remaining;
-      }
-    });
+    if (!type && !status) {
+      debts.forEach((item) => {
+        const remaining = Number(item.amount) - Number(item.paidAmount);
+        if (item.type === 'LOAN') {
+          totalLoanRemaining += remaining;
+        } else {
+          totalDebtRemaining += remaining;
+        }
+      });
+    } else {
+      const debtGroups = await prisma.debt.groupBy({
+        by: ['type'],
+        where: { userId },
+        _sum: { amount: true, paidAmount: true },
+      });
+
+      debtGroups.forEach((group) => {
+        const remaining = Number(group._sum.amount || 0) - Number(group._sum.paidAmount || 0);
+        if (group.type === 'LOAN') {
+          totalLoanRemaining += remaining;
+        } else {
+          totalDebtRemaining += remaining;
+        }
+      });
+    }
 
     return res.status(200).json({
       success: true,
@@ -164,7 +179,9 @@ export const payDebt = async (req: Request, res: Response) => {
       return res.status(404).json({ success: false, message: 'Utang/piutang tidak ditemukan' });
     }
 
-    await prisma.$transaction(
+    const targetWallet = await verifyUserWallet(prisma, Number(walletId), userId);
+
+    const paymentTx = await prisma.$transaction(
       async (tx) => {
         const isLoan = debt.type === 'LOAN';
 
@@ -210,12 +227,25 @@ export const payDebt = async (req: Request, res: Response) => {
             status: isFullyPaid ? 'PAID' : 'PARTIAL',
           },
         });
+
+        return newTx;
       },
       { maxWait: 10000, timeout: 15000 }
     );
 
+    void sendTransactionNotification(userId, {
+      id: paymentTx.id,
+      type: debt.type === 'LOAN' ? 'INCOME' : 'EXPENSE',
+      amount: payVal,
+      description: paymentTx.description,
+      walletName: targetWallet.name,
+    });
+
     return res.status(200).json({ success: true, message: 'Pembayaran berhasil dicatat' });
   } catch (error: any) {
+    if (error instanceof OwnershipError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 };
@@ -235,9 +265,24 @@ export const updateDebt = async (req: Request, res: Response) => {
       return res.status(404).json({ success: false, message: 'Data utang/piutang tidak ditemukan' });
     }
 
-    const newAmount = amount ? Number(amount) : Number(debt.amount);
-    const newWalletId = walletId ? Number(walletId) : debt.walletId;
-    const newType = type || debt.type;
+    const newAmount = amount !== undefined ? Number(amount) : Number(debt.amount);
+    if (isNaN(newAmount) || newAmount <= 0) {
+      return res.status(400).json({ success: false, message: 'Nominal utang/piutang harus bernilai positif' });
+    }
+
+    const newWalletId = walletId !== undefined ? (walletId ? Number(walletId) : null) : debt.walletId;
+    const newType = type ? String(type).toUpperCase() : debt.type;
+    if (newType !== 'DEBT' && newType !== 'LOAN') {
+      return res.status(400).json({ success: false, message: 'Tipe utang/piutang tidak valid' });
+    }
+
+    if (newWalletId) {
+      await verifyUserWallet(prisma, newWalletId, userId);
+    }
+
+    const paidAmountNum = Number(debt.paidAmount);
+    const updatedStatus =
+      paidAmountNum >= newAmount ? 'PAID' : paidAmountNum > 0 ? 'PARTIAL' : 'UNPAID';
 
     await prisma.$transaction(
       async (tx) => {
@@ -286,12 +331,13 @@ export const updateDebt = async (req: Request, res: Response) => {
         const updated = await tx.debt.update({
           where: { id: debtId },
           data: {
-            type: newType,
-            personName,
+            type: newType as any,
+            personName: personName ?? debt.personName,
             amount: newAmount,
-            dueDate: dueDate ? new Date(dueDate) : null,
+            status: updatedStatus,
+            dueDate: dueDate !== undefined ? (dueDate ? new Date(dueDate) : null) : debt.dueDate,
             walletId: newWalletId,
-            notes,
+            notes: notes !== undefined ? notes : debt.notes,
           },
         });
 
@@ -305,6 +351,9 @@ export const updateDebt = async (req: Request, res: Response) => {
       message: 'Catatan utang/piutang dan saldo dompet berhasil diperbarui',
     });
   } catch (error: any) {
+    if (error instanceof OwnershipError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
     return res.status(500).json({ success: false, message: error.message });
   }
 };

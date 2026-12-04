@@ -1,7 +1,8 @@
 import { Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import prisma from '../config/db.js';
+import { getLocalDateParts } from '../utils/dateRange.js';
+import { OwnershipError, verifyUserCategory, verifyUserWallet } from '../utils/ownership.js';
+import { sendBudgetThresholdNotification, sendTransactionNotification } from '../services/pushService.js';
 
 interface AuthRequest extends Request {
   user?: {
@@ -19,9 +20,10 @@ export const getSubscriptions = async (req: AuthRequest, res: Response): Promise
       return;
     }
 
-    const now = new Date();
-    const currentMonth = now.getMonth() + 1;
-    const currentYear = now.getFullYear();
+    const { month: currentMonth, year: currentYear } = getLocalDateParts(
+      new Date(),
+      req.query.tzOffset
+    );
 
     const subscriptions = await prisma.subscription.findMany({
       where: { userId },
@@ -64,17 +66,30 @@ export const createSubscription = async (req: AuthRequest, res: Response): Promi
       return;
     }
 
+    const parsedAmount = parseFloat(amount);
+    if (isNaN(parsedAmount) || parsedAmount <= 0) {
+      res.status(400).json({ success: false, message: 'Nominal tagihan harus bernilai positif' });
+      return;
+    }
+
     const parsedDueDate = Number(dueDate);
     if (isNaN(parsedDueDate) || parsedDueDate < 1 || parsedDueDate > 31) {
       res.status(400).json({ success: false, message: 'Tanggal jatuh tempo harus antara 1 - 31' });
       return;
     }
 
+    if (walletId) {
+      await verifyUserWallet(prisma, Number(walletId), userId);
+    }
+    if (categoryId) {
+      await verifyUserCategory(prisma, Number(categoryId), userId);
+    }
+
     const newSubscription = await prisma.subscription.create({
       data: {
         userId,
         name,
-        amount: parseFloat(amount),
+        amount: parsedAmount,
         frequency: frequency || 'MONTHLY',
         dueDate: parsedDueDate,
         walletId: walletId ? Number(walletId) : null,
@@ -94,6 +109,10 @@ export const createSubscription = async (req: AuthRequest, res: Response): Promi
       data: newSubscription,
     });
   } catch (error: any) {
+    if (error instanceof OwnershipError) {
+      res.status(error.statusCode).json({ success: false, message: error.message });
+      return;
+    }
     console.error('Error in createSubscription:', error);
     res.status(500).json({ success: false, message: 'Gagal membuat tagihan rutin' });
   }
@@ -121,6 +140,13 @@ export const updateSubscription = async (req: AuthRequest, res: Response): Promi
 
     const { name, amount, frequency, dueDate, walletId, categoryId, status, reminderDays, notes } = req.body;
 
+    if (walletId) {
+      await verifyUserWallet(prisma, Number(walletId), userId);
+    }
+    if (categoryId) {
+      await verifyUserCategory(prisma, Number(categoryId), userId);
+    }
+
     const updatedSubscription = await prisma.subscription.update({
       where: { id: Number(id) },
       data: {
@@ -146,6 +172,10 @@ export const updateSubscription = async (req: AuthRequest, res: Response): Promi
       data: updatedSubscription,
     });
   } catch (error: any) {
+    if (error instanceof OwnershipError) {
+      res.status(error.statusCode).json({ success: false, message: error.message });
+      return;
+    }
     console.error('Error in updateSubscription:', error);
     res.status(500).json({ success: false, message: 'Gagal memperbarui tagihan rutin' });
   }
@@ -198,8 +228,10 @@ export const paySubscription = async (req: AuthRequest, res: Response): Promise<
     }
 
     const payDate = date ? new Date(date) : new Date();
-    const currentMonth = payDate.getMonth() + 1;
-    const currentYear = payDate.getFullYear();
+    const { month: currentMonth, year: currentYear } = getLocalDateParts(
+      payDate,
+      req.body?.tzOffset ?? req.query?.tzOffset
+    );
 
     // 1. Cek apakah tagihan ada
     const subscription = await prisma.subscription.findFirst({
@@ -236,6 +268,8 @@ export const paySubscription = async (req: AuthRequest, res: Response): Promise<
       return;
     }
 
+    await verifyUserWallet(prisma, selectedWalletId, userId, 'Dompet pembayaran');
+
     // 3. Eksekusi Atomic Transaction
     const result = await prisma.$transaction(async (tx) => {
       // a. Catat Transaksi Pengeluaran
@@ -271,12 +305,33 @@ export const paySubscription = async (req: AuthRequest, res: Response): Promise<
       return { transaction, updatedWallet, paymentRecord };
     });
 
+    void sendTransactionNotification(userId, {
+      id: result.transaction.id,
+      type: 'EXPENSE',
+      amount: Number(subscription.amount),
+      description: `Tagihan: ${subscription.name}`,
+      walletName: result.updatedWallet.name,
+    });
+
+    if (subscription.categoryId) {
+      void sendBudgetThresholdNotification(userId, {
+        categoryId: subscription.categoryId,
+        amount: Number(subscription.amount),
+        date: payDate,
+        tzOffset: req.body?.tzOffset ?? req.query?.tzOffset,
+      });
+    }
+
     res.status(200).json({
       success: true,
       message: `Tagihan "${subscription.name}" berhasil dibayar & dicatat!`,
       data: result,
     });
   } catch (error: any) {
+    if (error instanceof OwnershipError) {
+      res.status(error.statusCode).json({ success: false, message: error.message });
+      return;
+    }
     console.error('Error in paySubscription:', error);
     res.status(500).json({ success: false, message: 'Gagal memproses pembayaran' });
   }

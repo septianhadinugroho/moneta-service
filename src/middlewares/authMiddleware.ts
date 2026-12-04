@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
+import { getJwtSecret } from '../utils/jwt.js';
 
 export interface AuthenticatedRequest extends Request {
   user?: {
@@ -22,13 +23,13 @@ export const authenticateToken = (
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret') as {
+    const decoded = jwt.verify(token, getJwtSecret()) as {
       id: number;
       email: string;
     };
     req.user = decoded;
     next();
   } catch (error) {
-    res.status(403).json({ success: false, message: 'Token expired or unauthorized' });
+    res.status(401).json({ success: false, message: 'Token expired or unauthorized' });
   }
 };

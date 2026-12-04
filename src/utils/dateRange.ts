@@ -16,6 +16,30 @@ export function parseTzOffset(rawOffset: unknown): number {
 }
 
 /**
+ * Returns local calendar parts (year, month 1-12, day 1-31) for a Date in the client's timezone.
+ */
+export function getLocalDateParts(
+  date: Date = new Date(),
+  tzOffsetRaw?: unknown
+): { year: number; month: number; day: number } {
+  const tzOffsetMs = parseTzOffset(tzOffsetRaw) * 60 * 1000;
+  const local = new Date(date.getTime() - tzOffsetMs);
+  return {
+    year: local.getUTCFullYear(),
+    month: local.getUTCMonth() + 1,
+    day: local.getUTCDate(),
+  };
+}
+
+/**
+ * Returns YYYY-MM-DD string for today in the client's timezone.
+ */
+export function getLocalTodayString(tzOffsetRaw?: unknown): string {
+  const { year, month, day } = getLocalDateParts(new Date(), tzOffsetRaw);
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/**
  * Computes UTC start/end Date bounds for a calendar month in the client's timezone.
  */
 export function getMonthDateRange(
@@ -42,6 +66,28 @@ export function getMonthDateRange(
   const endDate = new Date(Date.UTC(targetYear, targetMonth, 0, 23, 59, 59, 999) + tzOffsetMs);
 
   return { month: targetMonth, year: targetYear, startDate, endDate };
+}
+
+/**
+ * Computes UTC start/end Date bounds for a full calendar year in the client's timezone.
+ */
+export function getYearDateRange(
+  year?: unknown,
+  tzOffsetRaw?: unknown
+): { year: number; startDate: Date; endDate: Date } {
+  const tzOffsetMs = parseTzOffset(tzOffsetRaw) * 60 * 1000;
+  const nowLocal = new Date(Date.now() - tzOffsetMs);
+
+  const parsedYear = year !== undefined && year !== '' ? Number(year) : NaN;
+  const targetYear =
+    Number.isInteger(parsedYear) && parsedYear >= 1970
+      ? parsedYear
+      : nowLocal.getUTCFullYear();
+
+  const startDate = new Date(Date.UTC(targetYear, 0, 1, 0, 0, 0, 0) + tzOffsetMs);
+  const endDate = new Date(Date.UTC(targetYear, 11, 31, 23, 59, 59, 999) + tzOffsetMs);
+
+  return { year: targetYear, startDate, endDate };
 }
 
 /**

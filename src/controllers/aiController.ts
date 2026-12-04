@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { GoogleGenerativeAI, SchemaType } from '@google/generative-ai';
 import prisma from '../config/db.js';
+import { getLocalTodayString } from '../utils/dateRange.js';
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
 
@@ -9,7 +10,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const parseTransactionAi = async (req: Request, res: Response): Promise<void> => {
   const userId = (req as any).user.id;
-  const { text } = req.body;
+  const { text, tzOffset } = req.body;
 
   if (!text || typeof text !== 'string' || !text.trim()) {
     res.status(400).json({ success: false, message: 'Teks input wajib diisi' });
@@ -28,7 +29,7 @@ export const parseTransactionAi = async (req: Request, res: Response): Promise<v
       }),
     ]);
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getLocalTodayString(tzOffset ?? req.query?.tzOffset);
 
     const systemInstruction = `
 Kamu adalah asisten pengurai transaksi keuangan aplikasi Moneta.

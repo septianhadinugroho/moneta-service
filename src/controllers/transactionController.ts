@@ -1,6 +1,10 @@
 import { Request, Response } from 'express';
 import prisma from '../config/db.js';
-import { getCustomDateRange, getMonthDateRange } from '../utils/dateRange.js';
+import { getCustomDateRange, getMonthDateRange, getYearDateRange } from '../utils/dateRange.js';
+import { verifyUserCategory, verifyUserWallet } from '../utils/ownership.js';
+import { sendBudgetThresholdNotification, sendTransactionNotification } from '../services/pushService.js';
+
+const VALID_TX_TYPES = new Set(['INCOME', 'EXPENSE', 'TRANSFER']);
 
 // 1. GET TRANSACTIONS (WITH SEARCH, FILTER & PAGINATION)
 export const getTransactions = async (req: Request, res: Response): Promise<void> => {
@@ -48,6 +52,9 @@ export const getTransactions = async (req: Request, res: Response): Promise<void
     } else if (month && year) {
       const { startDate: startOfMonth, endDate: endOfMonth } = getMonthDateRange(month, year, tzOffset);
       whereCondition.date = { gte: startOfMonth, lte: endOfMonth };
+    } else if (year) {
+      const { startDate: startOfYear, endDate: endOfYear } = getYearDateRange(year, tzOffset);
+      whereCondition.date = { gte: startOfYear, lte: endOfYear };
     }
 
     const totalItems = await prisma.transaction.count({ where: whereCondition });
@@ -57,11 +64,9 @@ export const getTransactions = async (req: Request, res: Response): Promise<void
       where: whereCondition,
       include: {
         wallet: { select: { id: true, name: true, color: true } },
-        ...(prisma as any).transaction.fields?.destinationWalletId 
-          ? { destinationWallet: { select: { id: true, name: true, color: true } } } 
-          : {},
+        destinationWallet: { select: { id: true, name: true, color: true } },
         category: { select: { id: true, name: true, icon: true, color: true, type: true } },
-      } as any,
+      },
       orderBy: { date: 'desc' },
       skip,
       take: limitNum,
@@ -85,7 +90,7 @@ export const getTransactions = async (req: Request, res: Response): Promise<void
 // 2. CREATE TRANSACTION (INCOME, EXPENSE, & TRANSFER)
 export const createTransaction = async (req: Request, res: Response): Promise<void> => {
   const userId = (req as any).user.id;
-  const { walletId, destinationWalletId, categoryId, amount, type, description, notes, date } = req.body;
+  const { walletId, destinationWalletId, categoryId, amount, type, description, notes, date, tzOffset } = req.body;
 
   if (!walletId || !amount || !type) {
     res.status(400).json({
@@ -102,15 +107,19 @@ export const createTransaction = async (req: Request, res: Response): Promise<vo
   }
 
   const txType = String(type).toUpperCase();
+  if (!VALID_TX_TYPES.has(txType)) {
+    res.status(400).json({ success: false, message: 'Tipe transaksi tidak valid' });
+    return;
+  }
   const noteText = notes || description || null;
 
   try {
     const result = await prisma.$transaction(async (tx) => {
-      const wallet = await tx.wallet.findFirst({
-        where: { id: Number(walletId), userId },
-      });
+      await verifyUserWallet(tx, Number(walletId), userId, 'Dompet asal');
 
-      if (!wallet) throw new Error('Dompet asal tidak ditemukan');
+      if (txType !== 'TRANSFER' && categoryId) {
+        await verifyUserCategory(tx, Number(categoryId), userId);
+      }
 
       if (txType === 'TRANSFER') {
         if (!destinationWalletId) throw new Error('Dompet tujuan wajib dipilih');
@@ -118,11 +127,7 @@ export const createTransaction = async (req: Request, res: Response): Promise<vo
           throw new Error('Dompet asal dan tujuan tidak boleh sama');
         }
 
-        const destWallet = await tx.wallet.findFirst({
-          where: { id: Number(destinationWalletId), userId },
-        });
-
-        if (!destWallet) throw new Error('Dompet tujuan tidak ditemukan');
+        await verifyUserWallet(tx, Number(destinationWalletId), userId, 'Dompet tujuan');
 
         await tx.wallet.update({
           where: { id: Number(walletId) },
@@ -156,10 +161,30 @@ export const createTransaction = async (req: Request, res: Response): Promise<vo
         data: transactionData,
         include: {
           wallet: { select: { id: true, name: true } },
+          destinationWallet: { select: { id: true, name: true } },
           category: { select: { id: true, name: true, icon: true } },
         } as any,
       });
     });
+
+    void sendTransactionNotification(userId, {
+      id: result.id,
+      type: txType,
+      amount: parsedAmount,
+      description: result.description,
+      categoryName: (result as any).category?.name,
+      walletName: (result as any).wallet?.name,
+      destinationWalletName: (result as any).destinationWallet?.name,
+    });
+
+    if (txType === 'EXPENSE' && result.categoryId) {
+      void sendBudgetThresholdNotification(userId, {
+        categoryId: result.categoryId,
+        amount: parsedAmount,
+        date: result.date,
+        tzOffset: tzOffset ?? req.query?.tzOffset,
+      });
+    }
 
     res.status(201).json({
       success: true,
@@ -175,7 +200,7 @@ export const createTransaction = async (req: Request, res: Response): Promise<vo
 export const updateTransaction = async (req: Request, res: Response): Promise<void> => {
   const userId = (req as any).user.id;
   const { id } = req.params;
-  const { walletId, destinationWalletId, categoryId, amount, type, description, notes, date } = req.body;
+  const { walletId, destinationWalletId, categoryId, amount, type, description, notes, date, tzOffset } = req.body;
 
   try {
     const updatedResult = await prisma.$transaction(async (tx) => {
@@ -188,9 +213,26 @@ export const updateTransaction = async (req: Request, res: Response): Promise<vo
       const oldAmount = Number(oldTx.amount);
       const oldType = String(oldTx.type).toUpperCase();
       const newAmount = amount !== undefined ? parseFloat(amount) : oldAmount;
+      if (isNaN(newAmount) || newAmount <= 0) {
+        throw new Error('Nominal transaksi harus bernilai positif');
+      }
+
       const newType = type ? String(type).toUpperCase() : oldType;
+      if (!VALID_TX_TYPES.has(newType)) {
+        throw new Error('Tipe transaksi tidak valid');
+      }
+
       const newWalletId = walletId ? Number(walletId) : oldTx.walletId;
       const newDestWalletId = destinationWalletId !== undefined ? (destinationWalletId ? Number(destinationWalletId) : null) : oldTx.destinationWalletId;
+
+      await verifyUserWallet(tx, newWalletId, userId, 'Dompet asal');
+      if (newType === 'TRANSFER') {
+        if (!newDestWalletId) throw new Error('Dompet tujuan wajib dipilih');
+        if (newWalletId === newDestWalletId) throw new Error('Dompet asal dan tujuan tidak boleh sama');
+        await verifyUserWallet(tx, newDestWalletId, userId, 'Dompet tujuan');
+      } else if (categoryId) {
+        await verifyUserCategory(tx, Number(categoryId), userId);
+      }
 
       if (oldType === 'TRANSFER') {
         await tx.wallet.update({

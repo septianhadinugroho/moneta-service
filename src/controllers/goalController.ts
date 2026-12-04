@@ -1,7 +1,6 @@
 import { Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import prisma from '../config/db.js';
+import { OwnershipError, verifyUserWallet } from '../utils/ownership.js';
 
 // GET: Ambil semua target impian milik user
 export const getGoals = async (req: Request, res: Response) => {
@@ -44,11 +43,23 @@ export const createGoal = async (req: Request, res: Response) => {
       });
     }
 
+    const parsedTarget = Number(targetAmount);
+    if (isNaN(parsedTarget) || parsedTarget <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Jumlah target harus bernilai positif',
+      });
+    }
+
+    if (walletId) {
+      await verifyUserWallet(prisma, Number(walletId), userId);
+    }
+
     const newGoal = await prisma.goal.create({
       data: {
         userId,
         name,
-        targetAmount: Number(targetAmount),
+        targetAmount: parsedTarget,
         walletId: walletId ? Number(walletId) : null,
         targetDate: targetDate ? new Date(targetDate) : null,
       },
@@ -63,6 +74,9 @@ export const createGoal = async (req: Request, res: Response) => {
       message: 'Target impian berhasil dibuat',
     });
   } catch (err: any) {
+    if (err instanceof OwnershipError) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     console.error('Error POST /goals:', err.message);
     return res.status(500).json({
       success: false,
@@ -89,6 +103,17 @@ export const updateGoal = async (req: Request, res: Response) => {
       });
     }
 
+    if (walletId) {
+      await verifyUserWallet(prisma, Number(walletId), userId);
+    }
+
+    if (targetAmount !== undefined && (isNaN(Number(targetAmount)) || Number(targetAmount) <= 0)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Jumlah target harus bernilai positif',
+      });
+    }
+
     const updatedGoal = await prisma.goal.update({
       where: { id: Number(id) },
       data: {
@@ -106,6 +131,9 @@ export const updateGoal = async (req: Request, res: Response) => {
       message: 'Target impian berhasil diperbarui',
     });
   } catch (err: any) {
+    if (err instanceof OwnershipError) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     console.error('Error PUT /goals/:id:', err.message);
     return res.status(500).json({
       success: false,

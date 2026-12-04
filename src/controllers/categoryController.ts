@@ -76,31 +76,16 @@ export const updateCategory = async (req: Request, res: Response): Promise<void>
     const updatedCategory = await prisma.category.update({
       where: { id: Number(id) },
       data: {
-        name,
-        color,
-        icon,
-        type: type ? (String(type).toUpperCase() as any) : undefined,
-      },
-    });
-
-    // Sync transaksi terkait
-    await prisma.transaction.updateMany({
-      where: {
-        userId,
-        OR: [
-          { categoryId: Number(id) },
-          { description: oldCategory.name },
-        ],
-      },
-      data: {
-        categoryId: Number(id),
-        description: name,
+        name: name !== undefined ? name : oldCategory.name,
+        color: color !== undefined ? color : oldCategory.color,
+        icon: icon !== undefined ? icon : oldCategory.icon,
+        type: type ? (String(type).toUpperCase() as any) : oldCategory.type,
       },
     });
 
     res.status(200).json({
       success: true,
-      message: 'Kategori dan seluruh transaksi terkait berhasil diperbarui',
+      message: 'Kategori berhasil diperbarui',
       data: updatedCategory,
     });
   } catch (error: any) {
@@ -125,12 +110,41 @@ export const deleteCategory = async (req: Request, res: Response): Promise<void>
     }
 
     await prisma.$transaction(async (tx) => {
-      // 1. Hapus semua transaksi di kategori ini
-      await tx.transaction.deleteMany({
-        where: { categoryId },
+      // 1. Rollback saldo dompet untuk semua transaksi di kategori ini sebelum dihapus
+      const relatedTxs = await tx.transaction.findMany({
+        where: { categoryId, userId },
+        select: { id: true, walletId: true, destinationWalletId: true, amount: true, type: true },
       });
 
-      // 2. Hapus kategorinya
+      for (const t of relatedTxs) {
+        const amt = Number(t.amount);
+        const tType = String(t.type).toUpperCase();
+        if (tType === 'TRANSFER') {
+          await tx.wallet.update({
+            where: { id: t.walletId },
+            data: { balance: { increment: amt } },
+          });
+          if (t.destinationWalletId) {
+            await tx.wallet.update({
+              where: { id: t.destinationWalletId },
+              data: { balance: { decrement: amt } },
+            });
+          }
+        } else {
+          const rollback = tType === 'INCOME' ? -amt : amt;
+          await tx.wallet.update({
+            where: { id: t.walletId },
+            data: { balance: { increment: rollback } },
+          });
+        }
+      }
+
+      // 2. Hapus semua transaksi di kategori ini
+      await tx.transaction.deleteMany({
+        where: { categoryId, userId },
+      });
+
+      // 3. Hapus kategorinya
       await tx.category.delete({
         where: { id: categoryId },
       });

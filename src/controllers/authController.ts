@@ -4,9 +4,17 @@ import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import prisma from '../config/db.js';
 import { AuthenticatedRequest } from '../middlewares/authMiddleware.js';
-import { sendOTPEmail } from '../config/mailer.js';
-import { sendResetPasswordEmail } from '../config/mailer';
+import { sendOTPEmail, sendResetPasswordEmail } from '../config/mailer.js';
 import { OAuth2Client } from 'google-auth-library';
+import { getJwtSecret } from '../utils/jwt.js';
+
+const USER_PUBLIC_SELECT = {
+  id: true,
+  name: true,
+  email: true,
+  avatar: true,
+  isVerified: true,
+} as const;
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
@@ -64,7 +72,7 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
     // 3. Generate JWT Token Internal Apps
     const token = jwt.sign(
       { id: user.id, email: user.email },
-      process.env.JWT_SECRET || 'secret',
+      getJwtSecret(),
       { expiresIn: '30d' }
     );
 
@@ -87,9 +95,9 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
   }
 };
 
-// Helper function untuk generate 6 digit OTP
+// Helper function untuk generate 6 digit OTP secara kriptografis aman
 const generateOTP = (): string => {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  return crypto.randomInt(100000, 1000000).toString();
 };
 
 // 1. REGISTER (With confirmPassword & OTP) (Method Register Manual)
@@ -274,9 +282,18 @@ export const login = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
+    if (!user.isVerified) {
+      res.status(403).json({
+        success: false,
+        message: 'Akun belum diverifikasi. Silakan verifikasi email dengan kode OTP terlebih dahulu.',
+        requiresVerification: true,
+      });
+      return;
+    }
+
     const token = jwt.sign(
       { id: user.id, email: user.email },
-      process.env.JWT_SECRET || 'secret',
+      getJwtSecret(),
       { expiresIn: '30d' }
     );
 
@@ -317,6 +334,7 @@ export const updateProfile = async (req: Request, res: Response): Promise<void> 
       const updatedUser = await prisma.user.update({
         where: { id: userId },
         data: { name },
+        select: USER_PUBLIC_SELECT,
       });
       res.status(200).json({
         success: true,
@@ -335,7 +353,7 @@ export const updateProfile = async (req: Request, res: Response): Promise<void> 
     }
 
     // Generate OTP untuk Email Baru
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const otpCode = generateOTP();
     const otpExpires = new Date(Date.now() + 10 * 60 * 1000);
 
     await prisma.user.update({
@@ -389,6 +407,7 @@ export const verifyNewEmail = async (req: Request, res: Response): Promise<void>
         otpCode: null,
         otpExpires: null,
       },
+      select: USER_PUBLIC_SELECT,
     });
 
     res.status(200).json({
@@ -432,7 +451,7 @@ export const forgotPassword = async (req: Request, res: Response): Promise<void>
     }
 
     // Generate 6-digit OTP
-    const resetOtp = Math.floor(100000 + Math.random() * 900000).toString();
+    const resetOtp = generateOTP();
     const resetPasswordExpires = new Date(Date.now() + 15 * 60 * 1000); // Valid 15 menit
 
     // Update DB
@@ -459,7 +478,7 @@ export const forgotPassword = async (req: Request, res: Response): Promise<void>
 
 // 8. RESET PASSWORD (Verifikasi OTP & Update Password Baru)
 export const resetPassword = async (req: Request, res: Response): Promise<void> => {
-  const { token, newPassword, confirmNewPassword } = req.body;
+  const { email, token, newPassword, confirmNewPassword } = req.body;
 
   if (!token || !newPassword || !confirmNewPassword) {
     res.status(400).json({
@@ -478,11 +497,16 @@ export const resetPassword = async (req: Request, res: Response): Promise<void> 
   }
 
   try {
+    const whereClause: any = {
+      resetPasswordToken: token,
+      resetPasswordExpires: { gt: new Date() },
+    };
+    if (email) {
+      whereClause.email = email;
+    }
+
     const user = await prisma.user.findFirst({
-      where: {
-        resetPasswordToken: token,
-        resetPasswordExpires: { gt: new Date() },
-      },
+      where: whereClause,
     });
 
     if (!user) {

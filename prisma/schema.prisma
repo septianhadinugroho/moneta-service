@@ -18,6 +18,9 @@ model User {
   googleId             String?   @unique @map("google_id") @db.VarChar(255)
   avatar               String?   @db.VarChar(500)
   isVerified           Boolean   @default(false) @map("is_verified")
+  notifyTransactions   Boolean   @default(true) @map("notify_transactions")
+  notifyBills          Boolean   @default(true) @map("notify_bills")
+  notifyBudgets        Boolean   @default(true) @map("notify_budgets")
   otpCode              String?   @map("otp_code") @db.VarChar(10)
   otpExpires           DateTime? @map("otp_expires")
   resetPasswordToken   String?   @map("reset_password_token") @db.VarChar(255)
@@ -31,8 +34,9 @@ model User {
   transactions  Transaction[]
   budgets       Budget[]
   goals         Goal[]
-  subscriptions Subscription[]
-  debts         Debt[]
+  subscriptions     Subscription[]
+  debts             Debt[]
+  pushSubscriptions PushSubscription[]
 
   @@map("users")
 }
@@ -124,6 +128,10 @@ model Transaction {
   debtInitial        Debt?                @relation("DebtInitialTransaction")
   debtPayment        DebtPayment?         @relation("DebtPaymentTransaction")
 
+  @@index([userId, date])
+  @@index([userId, categoryId, date])
+  @@index([userId, walletId])
+  @@index([userId, destinationWalletId])
   @@map("transactions")
 }
 
@@ -180,8 +188,9 @@ model Subscription {
   walletId     Int?               @map("wallet_id")
   categoryId   Int?               @map("category_id")
   status       SubscriptionStatus @default(ACTIVE)
-  reminderDays Int                @default(3) @map("reminder_days")
-  notes        String?            @db.VarChar(255)
+  reminderDays     Int                @default(3) @map("reminder_days")
+  lastNotifiedDate String?            @map("last_notified_date") @db.VarChar(10)
+  notes            String?            @db.VarChar(255)
   createdAt    DateTime           @default(now()) @map("created_at")
   updatedAt    DateTime           @updatedAt @map("updated_at")
 
@@ -233,8 +242,9 @@ model Debt {
   dueDate       DateTime?     @map("due_date")
   status        DebtStatus    @default(UNPAID)
   walletId      Int?          @map("wallet_id")
-  transactionId Int?          @unique @map("transaction_id")
-  notes         String?       @db.VarChar(255)
+  transactionId    Int?          @unique @map("transaction_id")
+  lastNotifiedDate String?       @map("last_notified_date") @db.VarChar(10)
+  notes            String?       @db.VarChar(255)
   createdAt     DateTime      @default(now()) @map("created_at")
   updatedAt     DateTime      @updatedAt @map("updated_at")
 
@@ -271,4 +281,24 @@ enum DebtStatus {
   UNPAID
   PARTIAL
   PAID
+}
+
+// ------------------------------------------------------
+// 9. WEB PUSH SUBSCRIPTION MODEL
+// ------------------------------------------------------
+model PushSubscription {
+  id        Int      @id @default(autoincrement())
+  userId    Int      @map("user_id")
+  endpoint  String   @db.VarChar(500)
+  p256dh    String   @db.VarChar(255)
+  auth      String   @db.VarChar(255)
+  userAgent String?  @map("user_agent") @db.VarChar(255)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, endpoint])
+  @@index([userId])
+  @@map("push_subscriptions")
 }
