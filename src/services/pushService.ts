@@ -68,7 +68,11 @@ export async function sendPushToUser(userId: number, payload: PushPayload): Prom
             endpoint: sub.endpoint,
             keys: { p256dh: sub.p256dh, auth: sub.auth },
           },
-          serializedPayload
+          serializedPayload,
+          {
+            urgency: 'high',
+            TTL: 86400,
+          }
         );
         sentCount++;
       } catch (err: any) {
