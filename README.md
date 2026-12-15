@@ -1,150 +1,138 @@
-# 🚀 Express.js Auth & User Management Boilerplate (REST API)
+# 💸 Moneta Service — Personal Finance REST API
 
-A robust, production-ready backend authentication and user management boilerplate built with **Express.js**, **TypeScript**, **Prisma ORM**, and **MySQL (Aiven Cloud)**. It features full authentication flows including JWT token handling, Google OAuth 2.0, multi-step email verification via OTP, password recovery, and secure profile management.
+Backend REST API untuk aplikasi keuangan pribadi **Moneta** ([https://moneta.my.id](https://moneta.my.id)), dibangun menggunakan **Express.js 5**, **TypeScript**, **Prisma ORM**, dan **MySQL 8**.
 
 ---
 
-## ✨ Features
+## ✨ Fitur Utama
 
-- **Authentication System**
-  - Email & Password registration with 6-digit OTP email verification.
-  - JWT (JSON Web Token) based authentication with middleware route protection.
-  - Google OAuth 2.0 integration via ID Token verification (`google-auth-library`).
-
-- **Security & Best Practices**
-  - Password hashing using `bcrypt`.
-  - Secure multi-step Forgot Password flow via OTP.
-  - Two-step email change verification with pending OTP validation.
-  - Rate limiting using `express-rate-limit` to prevent brute-force attacks.
-  - Dynamic CORS policy configuration for Vercel deployment preview/production environments.
-
-- **Database & ORM**
-  - MySQL database hosted on **Aiven Cloud** (SSL encrypted).
-  - **Prisma ORM** for fully typed database queries and schema management.
-
-- **Modular Email Dispatcher**
-  - Centralized **Nodemailer** integration in `src/config/mailer.ts` supporting custom HTML email templates.
+- **Autentikasi & Keamanan**
+  - Registrasi manual dengan verifikasi OTP 6-digit via email (`crypto.randomInt`).
+  - Login dengan pengecekan `isVerified`, serta **Google OAuth 2.0** (`google-auth-library`).
+  - Lupa password & ubah email terverifikasi OTP, serta proteksi rate-limiter (`express-rate-limit` dengan `trust proxy`).
+  - Middleware JWT (`authenticateToken`) + verifikasi kepemilikan resource (`verifyUserWallet`, `verifyUserCategory`) untuk mencegah IDOR.
+- **Manajemen Keuangan Lengkap**
+  - **Multi-Dompet & Transfer**: Cash, Bank, E-Wallet, E-Money, Investment, dengan update saldo atomik (`prisma.$transaction`).
+  - **Transaksi & AI Quick Parser**: Pemasukan, pengeluaran, dan transfer, plus endpoint `/api/transactions/parse-ai` berbasis **Google Gemini**.
+  - **Dashboard & Statistik Teragregasi**: `/api/dashboard/summary` dan `/api/dashboard/stats` dengan dukungan `tzOffset` (WIB / timezone klien).
+  - **Anggaran Bulanan**: Kalkulasi pemakaian per kategori dalam 1 query `groupBy`.
+  - **Tagihan Rutin & Langganan**: Pelacakan pembayaran bulanan anti double-pay + auto-catat transaksi pengeluaran.
+  - **Utang & Piutang**: Catat pinjaman/utang, pembayaran cicilan, dan rollback atomik saat transaksi dihapus.
+  - **Target Impian & Laporan Email**: Pengelolaan target tabungan serta pengiriman lampiran PDF laporan keuangan via **Nodemailer**.
+- **Real-Time Web Push Notification (`web-push` + VAPID)**
+  - Notifikasi real-time (`urgency: 'high'`) untuk transaksi baru (pemasukan, pengeluaran, transfer).
+  - Peringatan otomatis saat pengeluaran kategori menembus **80%** atau **100% (over-budget)**.
+  - Scheduler harian (`08:00 WIB` ke atas, deduplikasi per hari via `lastNotifiedDate`) untuk pengingat jatuh tempo **Tagihan Rutin** dan **Utang/Piutang**.
 
 ---
 
 ## 🛠️ Tech Stack
 
-| Category       | Technology                              |
-|-----------------|------------------------------------------|
-| Runtime         | Node.js                                  |
-| Framework       | Express.js                               |
-| Language        | TypeScript                               |
-| Database        | MySQL (Aiven Free Tier)                  |
-| ORM             | Prisma ORM                               |
-| Authentication  | JWT, Google OAuth 2.0                    |
-| Email Service   | Nodemailer (SMTP / Gmail App Password)   |
-| Deployment      | Vercel (Serverless Functions)            |
+| Kategori | Teknologi |
+|---|---|
+| Runtime | Node.js 22 |
+| Framework | Express.js 5 |
+| Bahasa | TypeScript |
+| Database | MySQL 8.0 |
+| ORM | Prisma (`@prisma/client`) |
+| Autentikasi | JWT (`jsonwebtoken`), `bcryptjs`, `google-auth-library` |
+| AI Parser | `@google/generative-ai` (Gemini) |
+| Push Notification | `web-push` (VAPID) |
+| Email | `nodemailer` |
+| Keamanan | `helmet`, `cors`, `express-rate-limit` |
+| Deployment | Docker (`node:22-alpine`) di VPS |
 
 ---
 
-## 📁 Folder Structure
+## 📁 Struktur Proyek
 
-```
-learn-ex/
+```text
+moneta-service/
 ├── prisma/
-│   └── schema.prisma           # Prisma DB schema definitions
+│   └── schema.prisma               # Model User, Wallet, Category, Transaction, Budget, Goal, Subscription, Debt, PushSubscription
 ├── src/
 │   ├── config/
-│   │   ├── db.ts               # Prisma Client instance
-│   │   └── mailer.ts           # Nodemailer transporter & email templates
-│   ├── controllers/
-│   │   └── authController.ts   # Core business logic for authentication
+│   │   ├── db.ts                   # Singleton PrismaClient
+│   │   └── mailer.ts               # Konfigurasi & template email Nodemailer
+│   ├── controllers/                # ai, auth, budget, category, dashboard, debt, goal, notification, report, subscription, transaction, user, wallet
 │   ├── middlewares/
-│   │   ├── authMiddleware.ts   # JWT verification middleware
-│   │   └── rateLimiter.ts      # Request rate limiting middleware
-│   ├── routes/
-│   │   └── authRoutes.ts       # Express router endpoints
-│   └── app.ts                  # Main Express application entry point
-├── .env                        # Local environment variables
-├── package.json                # Dependencies & scripts
-├── tsconfig.json               # TypeScript configuration
-└── vercel.json                 # Vercel serverless deployment config
+│   │   ├── authMiddleware.ts       # Verifikasi JWT
+│   │   └── rateLimiter.ts          # Rate limiter endpoint auth
+│   ├── routes/                     # Router per domain fitur
+│   ├── services/
+│   │   └── pushService.ts          # Web Push sender & scheduler harian tagihan/utang
+│   ├── utils/
+│   │   ├── dateRange.ts            # Kalkulasi rentang tanggal & bulan sesuai tzOffset klien
+│   │   ├── jwt.ts                  # Pengambilan JWT_SECRET yang aman
+│   │   └── ownership.ts            # Validasi kepemilikan wallet & kategori
+│   └── app.ts                      # Entry point Express & startup scheduler
+├── .env.example
+├── Dockerfile
+├── package.json
+└── tsconfig.json
 ```
 
 ---
 
 ## 🔑 Environment Variables (`.env`)
 
-Create a `.env` file in the root directory of the backend and populate it with the following configuration:
+Salin `.env.example` menjadi `.env` dan sesuaikan nilainya:
 
 ```env
-PORT=5000
-DATABASE_URL="mysql://<user>:<password>@<host>:<port>/<dbname>?ssl-mode=REQUIRED"
-JWT_SECRET="your_jwt_secret_key"
-CLIENT_ORIGIN="http://localhost:3000,https://your-frontend-domain.vercel.app"
-APP_NAME="Auth Engine"
+PORT=3000
+NODE_ENV=production
 
-# SMTP Configuration
-SMTP_HOST="smtp.gmail.com"
+DATABASE_URL="mysql://<user>:<password>@<host>:<port>/<dbname>"
+JWT_SECRET=your_super_secret_jwt_key_here
+GOOGLE_CLIENT_ID=your_google_client_id_here.apps.googleusercontent.com
+
+SMTP_HOST=smtp.gmail.com
 SMTP_PORT=587
-SMTP_USER="your-email@gmail.com"
-SMTP_PASS="your-app-password"
+SMTP_USER=your_email@gmail.com
+SMTP_PASS=your_gmail_app_password
 
-# Google OAuth
-GOOGLE_CLIENT_ID="your-google-client-id.apps.googleusercontent.com"
+CLIENT_ORIGIN=http://localhost:3000,http://localhost:3001,https://moneta.my.id
+GEMINI_API_KEY=your_gemini_api_key_here
+
+# Generate sekali via: npx web-push generate-vapid-keys
+VAPID_PUBLIC_KEY=your_vapid_public_key_here
+VAPID_PRIVATE_KEY=your_vapid_private_key_here
+VAPID_SUBJECT=mailto:admin@moneta.my.id
 ```
 
 ---
 
-## 📑 API Endpoints Reference
+## 📑 Ringkasan Endpoint API
 
-### 1. Public Authentication Routes
+Semua endpoint di bawah (kecuali `/api/auth/*` publik dan `GET /`) memerlukan header `Authorization: Bearer <token>`.
 
-| Method | Endpoint                    | Description                                       |
-|--------|------------------------------|----------------------------------------------------|
-| POST   | `/api/auth/register`        | Register a new user & trigger registration OTP    |
-| POST   | `/api/auth/verify-otp`      | Verify registration email using 6-digit OTP        |
-| POST   | `/api/auth/resend-otp`      | Resend verification OTP to user email              |
-| POST   | `/api/auth/login`           | Authenticate user with credentials and return JWT  |
-| POST   | `/api/auth/google`          | Authenticate/Register via Google OAuth ID Token    |
-
-### 2. Password Recovery Routes
-
-| Method | Endpoint                       | Description                                  |
-|--------|----------------------------------|-----------------------------------------------|
-| POST   | `/api/auth/forgot-password`    | Request password reset OTP via email          |
-| POST   | `/api/auth/reset-password`     | Verify reset OTP and commit new password      |
-
-### 3. Protected Routes (Requires `Authorization: Bearer <token>`)
-
-| Method | Endpoint                          | Description                                    |
-|--------|-------------------------------------|--------------------------------------------------|
-| PUT    | `/api/auth/profile`               | Update profile details (Name/Email)             |
-| PUT    | `/api/auth/verify-new-email`      | Confirm OTP sent to new email address           |
-| PUT    | `/api/auth/change-password`       | Change account password                         |
-| DELETE | `/api/auth/account`               | Permanently delete user account and data        |
+| Modul | Endpoint |
+|---|---|
+| Auth | `POST /api/auth/register`, `/verify-otp`, `/resend-otp`, `/login`, `/google`, `/forgot-password`, `/reset-password` |
+| Akun | `GET /api/users/me`, `PUT /api/auth/profile`, `/verify-new-email`, `/change-password`, `DELETE /api/auth/account` |
+| Dashboard | `GET /api/dashboard/summary`, `GET /api/dashboard/stats` |
+| Transaksi & AI | `GET/POST /api/transactions`, `PUT/DELETE /api/transactions/:id`, `POST /api/transactions/parse-ai` |
+| Dompet | `GET/POST /api/wallets`, `PUT/DELETE /api/wallets/:id` |
+| Kategori | `GET/POST /api/categories`, `PUT/DELETE /api/categories/:id` |
+| Anggaran | `GET/POST /api/budgets`, `PUT/DELETE /api/budgets/:id` |
+| Impian | `GET/POST /api/goals`, `PUT/DELETE /api/goals/:id` |
+| Tagihan | `GET/POST /api/subscriptions`, `PUT/DELETE /api/subscriptions/:id`, `POST /api/subscriptions/:id/pay` |
+| Utang/Piutang | `GET/POST /api/debts`, `PUT/DELETE /api/debts/:id`, `POST /api/debts/:id/pay` |
+| Notifikasi | `GET /api/notifications/vapid-public-key`, `GET/PUT /api/notifications/preferences`, `POST /api/notifications/subscribe`, `/unsubscribe`, `/test` |
+| Laporan | `POST /api/reports/send-email` |
 
 ---
 
-## 🚦 Local Getting Started
-
-**1. Clone Repository & Install Dependencies**
+## 🚦 Menjalankan Secara Lokal
 
 ```bash
-git clone <repository-backend-url>
-cd learn-ex
 npm install
-```
-
-**2. Database Setup**
-
-```bash
 npx prisma generate
 npx prisma db push
-```
-
-**3. Start Development Server**
-
-```bash
 npm run dev
 ```
 
-**4. Build for Production**
+Untuk build produksi:
 
 ```bash
 npm run build
