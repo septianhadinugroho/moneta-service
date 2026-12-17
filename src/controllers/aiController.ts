@@ -10,10 +10,13 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const parseTransactionAi = async (req: Request, res: Response): Promise<void> => {
   const userId = (req as any).user.id;
-  const { text, tzOffset } = req.body;
+  const { text, imageBase64, mimeType, tzOffset } = req.body;
 
-  if (!text || typeof text !== 'string' || !text.trim()) {
-    res.status(400).json({ success: false, message: 'Teks input wajib diisi' });
+  const hasText = typeof text === 'string' && text.trim().length > 0;
+  const hasImage = typeof imageBase64 === 'string' && imageBase64.trim().length > 0;
+
+  if (!hasText && !hasImage) {
+    res.status(400).json({ success: false, message: 'Teks atau foto struk wajib diisi' });
     return;
   }
 
@@ -40,12 +43,12 @@ Daftar Dompet User: ${JSON.stringify(wallets)}
 Daftar Kategori User: ${JSON.stringify(categories)}
 
 Aturan Ekstraksi:
-- 'amount': Angka nominal murni. Contoh "20" atau "20rb" -> 20000, "1.5jt" -> 1500000.
-- 'type': 'EXPENSE' (pengeluaran) atau 'INCOME' (pemasukan).
-- 'walletId': ID dompet yang paling cocok dari daftar (null jika tidak ada).
+- 'amount': Angka nominal total pembayaran murni (untuk struk, ambil grand total / total bayar). Contoh "20rb" -> 20000, "1.5jt" -> 1500000.
+- 'type': 'EXPENSE' (pengeluaran) atau 'INCOME' (pemasukan). Struk belanja hampir selalu 'EXPENSE'.
+- 'walletId': ID dompet yang paling cocok dari daftar berdasarkan teks atau metode pembayaran di struk (null jika tidak ada).
 - 'categoryId': ID kategori yang paling cocok dari daftar (null jika tidak ada).
-- 'date': Format YYYY-MM-DD.
-- 'notes': Ringkasan nama barang/transaksi (contoh: "Bakso", "Kopi Kenangan").
+- 'date': Format YYYY-MM-DD (untuk struk tanpa tahun jelas, gunakan tahun dari Tanggal Hari Ini).
+- 'notes': Ringkasan nama merchant/toko atau barang transaksi (contoh: "Indomaret", "Kopi Kenangan").
     `;
 
     const model = genAI.getGenerativeModel({
@@ -68,6 +71,26 @@ Aturan Ekstraksi:
       },
     });
 
+    const contentParts: any[] = [];
+    if (hasImage) {
+      const rawBase64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
+      const safeMime =
+        typeof mimeType === 'string' && mimeType.startsWith('image/')
+          ? mimeType
+          : 'image/jpeg';
+      contentParts.push({
+        inlineData: {
+          data: rawBase64,
+          mimeType: safeMime,
+        },
+      });
+    }
+    contentParts.push(
+      hasText
+        ? text.trim()
+        : 'Ekstrak data transaksi (total nominal, tanggal, kategori, dompet jika terlihat metode pembayaran, dan nama merchant/ringkasan) dari gambar struk belanja ini.'
+    );
+
     // AUTO-RETRY LOGIC (Maksimal 3x percobaan)
     let attempts = 0;
     const maxAttempts = 3;
@@ -76,7 +99,7 @@ Aturan Ekstraksi:
     while (attempts < maxAttempts) {
       try {
         attempts++;
-        result = await model.generateContent(text);
+        result = await model.generateContent(contentParts);
         break; // Jika berhasil, keluar dari loop
       } catch (err: any) {
         const isHighDemand = err?.status === 503 || err?.status === 429 || err?.message?.includes('high demand');

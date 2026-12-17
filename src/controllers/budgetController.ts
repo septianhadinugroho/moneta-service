@@ -168,3 +168,68 @@ export const deleteBudget = async (req: Request, res: Response): Promise<void> =
     res.status(500).json({ success: false, message: error.message });
   }
 };
+
+// COPY BUDGETS FROM PREVIOUS MONTH
+export const copyPreviousBudgets = async (req: Request, res: Response): Promise<void> => {
+  const userId = (req as any).user.id;
+  const { month, year, tzOffset } = req.body || {};
+
+  const { month: targetMonth, year: targetYear } = getMonthDateRange(
+    month,
+    year,
+    tzOffset ?? req.query?.tzOffset
+  );
+
+  const prevMonth = targetMonth === 1 ? 12 : targetMonth - 1;
+  const prevYear = targetMonth === 1 ? targetYear - 1 : targetYear;
+
+  try {
+    const [prevBudgets, existingBudgets] = await Promise.all([
+      prisma.budget.findMany({
+        where: { userId, month: prevMonth, year: prevYear },
+      }),
+      prisma.budget.findMany({
+        where: { userId, month: targetMonth, year: targetYear },
+        select: { categoryId: true },
+      }),
+    ]);
+
+    if (prevBudgets.length === 0) {
+      res.status(404).json({
+        success: false,
+        message: 'Tidak ada anggaran pada bulan sebelumnya untuk disalin',
+      });
+      return;
+    }
+
+    const existingCategoryIds = new Set(existingBudgets.map((b) => b.categoryId));
+    const toCreate = prevBudgets.filter((b) => !existingCategoryIds.has(b.categoryId));
+
+    if (toCreate.length === 0) {
+      res.status(200).json({
+        success: true,
+        copiedCount: 0,
+        message: 'Semua anggaran dari bulan lalu sudah ada di bulan ini',
+      });
+      return;
+    }
+
+    await prisma.budget.createMany({
+      data: toCreate.map((b) => ({
+        userId,
+        categoryId: b.categoryId,
+        limitAmount: b.limitAmount,
+        month: targetMonth,
+        year: targetYear,
+      })),
+    });
+
+    res.status(201).json({
+      success: true,
+      copiedCount: toCreate.length,
+      message: `${toCreate.length} anggaran dari bulan lalu berhasil disalin`,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};

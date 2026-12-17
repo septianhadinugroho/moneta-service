@@ -56,7 +56,8 @@ app.use(
   })
 );
 
-// 3. Body Parser Limiter (Cegah Body Payload Bom/Overload)
+// 3. Body Parser Limiter (Izinkan payload gambar struk lebih besar khusus /api/transactions/parse-ai)
+app.use('/api/transactions/parse-ai', express.json({ limit: '3mb' }));
 app.use(express.json({ limit: '10kb' }));
 
 // 4. Health Check Route

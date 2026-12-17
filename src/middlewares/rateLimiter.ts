@@ -11,3 +11,16 @@ export const authRateLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false
 });
+
+// Melindungi kuota Gemini API pada endpoint AI Quick Parser
+export const aiRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 menit
+  max: 30, // Maksimal 30 request per user dalam 15 menit
+  keyGenerator: (req) => `user-${(req as any).user?.id || 'anon'}`,
+  message: {
+    success: false,
+    message: 'Terlalu banyak permintaan AI. Silakan tunggu beberapa menit sebelum mencoba lagi.'
+  },
+  standardHeaders: true,
+  legacyHeaders: false
+});

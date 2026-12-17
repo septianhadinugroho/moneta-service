@@ -93,12 +93,40 @@ export const deleteWallet = async (req: Request, res: Response): Promise<void> =
     }
 
     await prisma.$transaction(async (tx) => {
-      // 1. Hapus semua transaksi yang terikat ke dompet ini
-      await tx.transaction.deleteMany({
-        where: { walletId },
+      // 1. Rollback saldo dompet pasangan untuk transaksi TRANSFER yang melibatkan dompet ini
+      const relatedTransfers = await tx.transaction.findMany({
+        where: {
+          userId,
+          type: 'TRANSFER',
+          OR: [{ walletId }, { destinationWalletId: walletId }],
+        },
+        select: { id: true, walletId: true, destinationWalletId: true, amount: true },
       });
 
-      // 2. Hapus dompetnya
+      for (const tr of relatedTransfers) {
+        const amt = Number(tr.amount);
+        if (tr.walletId === walletId && tr.destinationWalletId && tr.destinationWalletId !== walletId) {
+          await tx.wallet.update({
+            where: { id: tr.destinationWalletId },
+            data: { balance: { decrement: amt } },
+          });
+        } else if (tr.destinationWalletId === walletId && tr.walletId !== walletId) {
+          await tx.wallet.update({
+            where: { id: tr.walletId },
+            data: { balance: { increment: amt } },
+          });
+        }
+      }
+
+      // 2. Hapus semua transaksi yang terikat ke dompet ini (asal maupun tujuan transfer)
+      await tx.transaction.deleteMany({
+        where: {
+          userId,
+          OR: [{ walletId }, { destinationWalletId: walletId }],
+        },
+      });
+
+      // 3. Hapus dompetnya
       await tx.wallet.delete({
         where: { id: walletId },
       });

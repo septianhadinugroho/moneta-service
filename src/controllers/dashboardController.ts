@@ -14,39 +14,42 @@ export const getDashboardSummary = async (req: Request, res: Response): Promise<
   } = getMonthDateRange(month, year, tzOffset);
 
   try {
-    // 1. Total Net Worth dari seluruh wallet user (Saldo riil saat ini)
-    const walletAggregate = await prisma.wallet.aggregate({
-      where: { userId },
-      _sum: { balance: true },
-    });
-    const totalNetWorth = Number(walletAggregate._sum.balance || 0);
-
-    // 2. Ambil Transaksi KHUSUS Bulan & Tahun Aktif untuk Ringkasan Bulanan
-    const monthlyTransactions = await prisma.transaction.findMany({
-      where: {
-        userId,
-        date: {
-          gte: startDate,
-          lte: endDate,
+    // Jalankan semua query independen secara paralel
+    const [walletAggregate, monthlyTransactions, recentTransactions, user] = await Promise.all([
+      prisma.wallet.aggregate({
+        where: { userId },
+        _sum: { balance: true },
+      }),
+      prisma.transaction.findMany({
+        where: {
+          userId,
+          date: {
+            gte: startDate,
+            lte: endDate,
+          },
         },
-      },
-      include: {
-        category: { select: { id: true, name: true, color: true, icon: true } },
-        wallet: { select: { id: true, name: true, color: true } },
-      },
-    });
+        include: {
+          category: { select: { id: true, name: true, color: true, icon: true } },
+          wallet: { select: { id: true, name: true, color: true } },
+        },
+      }),
+      prisma.transaction.findMany({
+        where: { userId },
+        include: {
+          category: { select: { id: true, name: true, color: true, icon: true } },
+          wallet: { select: { id: true, name: true, color: true } },
+          destinationWallet: { select: { id: true, name: true, color: true } },
+        },
+        orderBy: { date: 'desc' },
+        take: 5,
+      }),
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: { id: true, name: true, email: true, avatar: true },
+      }),
+    ]);
 
-    // 3. Ambil 5 Transaksi Terakhir (Tanpa Terbatas Bulan Aktif) agar Recent Tx selalu terisi
-    const recentTransactions = await prisma.transaction.findMany({
-      where: { userId },
-      include: {
-        category: { select: { id: true, name: true, color: true, icon: true } },
-        wallet: { select: { id: true, name: true, color: true } },
-        destinationWallet: { select: { id: true, name: true, color: true } },
-      },
-      orderBy: { date: 'desc' },
-      take: 5,
-    });
+    const totalNetWorth = Number(walletAggregate._sum.balance || 0);
 
     let totalIncome = 0;
     let totalExpense = 0;
@@ -99,12 +102,6 @@ export const getDashboardSummary = async (req: Request, res: Response): Promise<
           expenseMap[mapKey].totalAmount += amountNum;
         }
       }
-    });
-
-    // 4. Kirim Data User juga agar name tidak hilang di FE
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true, name: true, email: true, avatar: true },
     });
 
     res.status(200).json({

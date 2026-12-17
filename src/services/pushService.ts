@@ -377,9 +377,112 @@ export async function runDailyDebtReminders(): Promise<number> {
 }
 
 let schedulerStarted = false;
+let lastWeeklySummaryDate: string | null = null;
+let lastMonthlySummaryDate: string | null = null;
+
+async function sendPeriodSummaryToSubscribers(
+  startDate: Date,
+  endDate: Date,
+  title: string,
+  periodLabel: string,
+  tag: string
+): Promise<number> {
+  if (!ensureVapidConfigured()) return 0;
+
+  const users = await prisma.user.findMany({
+    where: {
+      pushSubscriptions: { some: {} },
+    },
+    select: { id: true },
+  });
+
+  if (users.length === 0) return 0;
+
+  const userIds = users.map((u) => u.id);
+  const grouped = await prisma.transaction.groupBy({
+    by: ['userId', 'type'],
+    where: {
+      userId: { in: userIds },
+      type: { in: ['INCOME', 'EXPENSE'] },
+      date: { gte: startDate, lte: endDate },
+    },
+    _sum: { amount: true },
+  });
+
+  const totals = new Map<number, { income: number; expense: number }>();
+  grouped.forEach((row) => {
+    const entry = totals.get(row.userId) || { income: 0, expense: 0 };
+    const amt = Number(row._sum.amount || 0);
+    if (row.type === 'INCOME') entry.income += amt;
+    if (row.type === 'EXPENSE') entry.expense += amt;
+    totals.set(row.userId, entry);
+  });
+
+  let sentCount = 0;
+  for (const userId of userIds) {
+    const stats = totals.get(userId) || { income: 0, expense: 0 };
+    if (stats.income === 0 && stats.expense === 0) continue;
+
+    const net = stats.income - stats.expense;
+    const netPrefix = net >= 0 ? '+' : '-';
+    const body = `${periodLabel}: Masuk +${formatIdr(stats.income)} • Keluar -${formatIdr(stats.expense)} (${netPrefix}${formatIdr(Math.abs(net))})`;
+
+    sentCount += await sendPushToUser(userId, {
+      title,
+      body,
+      url: '/dashboard/stats',
+      tag,
+    });
+  }
+
+  return sentCount;
+}
+
+export async function runWeeklySummaryNotifications(): Promise<number> {
+  const todayStr = getLocalTodayString(DEFAULT_WIB_OFFSET);
+  if (lastWeeklySummaryDate === todayStr) return 0;
+
+  const tzOffsetMs = DEFAULT_WIB_OFFSET * 60 * 1000;
+  const localParts = getLocalDateParts(new Date(), DEFAULT_WIB_OFFSET);
+  const endDate = new Date(
+    Date.UTC(localParts.year, localParts.month - 1, localParts.day, 23, 59, 59, 999) + tzOffsetMs
+  );
+  const startDate = new Date(
+    Date.UTC(localParts.year, localParts.month - 1, localParts.day - 6, 0, 0, 0, 0) + tzOffsetMs
+  );
+
+  lastWeeklySummaryDate = todayStr;
+  return sendPeriodSummaryToSubscribers(
+    startDate,
+    endDate,
+    'Ringkasan Mingguan Moneta',
+    '7 hari terakhir',
+    `weekly-summary-${todayStr}`
+  );
+}
+
+export async function runMonthlySummaryNotifications(): Promise<number> {
+  const todayStr = getLocalTodayString(DEFAULT_WIB_OFFSET);
+  if (lastMonthlySummaryDate === todayStr) return 0;
+
+  const localParts = getLocalDateParts(new Date(), DEFAULT_WIB_OFFSET);
+  const prevMonth = localParts.month === 1 ? 12 : localParts.month - 1;
+  const prevYear = localParts.month === 1 ? localParts.year - 1 : localParts.year;
+  const { startDate, endDate } = getMonthDateRange(prevMonth, prevYear, DEFAULT_WIB_OFFSET);
+
+  lastMonthlySummaryDate = todayStr;
+  return sendPeriodSummaryToSubscribers(
+    startDate,
+    endDate,
+    'Ringkasan Bulanan Moneta',
+    'Bulan lalu',
+    `monthly-summary-${todayStr}`
+  );
+}
 
 /**
- * Starts a daily scheduler for bill & debt reminders (fires from 08:00 WIB onwards; deduplicated per day).
+ * Starts a daily scheduler for bill & debt reminders (from 08:00 WIB)
+ * plus weekly (Sunday 19:00 WIB) & monthly (1st day 08:00 WIB) summaries.
  */
 export function startBillReminderScheduler(): void {
   if (schedulerStarted) return;
@@ -388,9 +491,24 @@ export function startBillReminderScheduler(): void {
   const checkAndSend = () => {
     const wibNow = new Date(Date.now() - DEFAULT_WIB_OFFSET * 60 * 1000);
     const wibHour = wibNow.getUTCHours();
+    const wibDayOfWeek = wibNow.getUTCDay(); // 0 = Sunday
+    const wibDayOfMonth = wibNow.getUTCDate();
+
     if (wibHour >= 8) {
       Promise.allSettled([runDailyBillReminders(), runDailyDebtReminders()]).catch((err) => {
         console.error('[WebPush] Scheduler error:', err?.message || err);
+      });
+    }
+
+    if (wibDayOfWeek === 0 && wibHour === 19) {
+      runWeeklySummaryNotifications().catch((err) => {
+        console.error('[WebPush] Weekly summary error:', err?.message || err);
+      });
+    }
+
+    if (wibDayOfMonth === 1 && wibHour === 8) {
+      runMonthlySummaryNotifications().catch((err) => {
+        console.error('[WebPush] Monthly summary error:', err?.message || err);
       });
     }
   };
