@@ -1,6 +1,7 @@
 import * as webpushNamespace from 'web-push';
 import prisma from '../config/db.js';
 import { getLocalDateParts, getLocalTodayString, getMonthDateRange } from '../utils/dateRange.js';
+import { createAndEmitNotification } from './notificationInboxService.js';
 
 const webpush = ((webpushNamespace as any).default || webpushNamespace) as typeof webpushNamespace;
 
@@ -101,8 +102,6 @@ export async function sendTransactionNotification(
     destinationWalletName?: string | null;
   }
 ): Promise<void> {
-  if (!ensureVapidConfigured()) return;
-
   try {
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -111,7 +110,8 @@ export async function sendTransactionNotification(
     if (!user?.notifyTransactions) return;
 
     const txType = String(tx.type || '').toUpperCase();
-    const formattedAmount = formatIdr(Number(tx.amount || 0));
+    const numericAmount = Number(tx.amount || 0);
+    const formattedAmount = formatIdr(numericAmount);
     const label = tx.description || tx.categoryName || 'Transaksi';
     const walletLabel = tx.walletName || 'Dompet';
 
@@ -139,7 +139,24 @@ export async function sendTransactionNotification(
       };
     }
 
-    await sendPushToUser(userId, payload);
+    await Promise.allSettled([
+      createAndEmitNotification(userId, {
+        type: 'TRANSACTION',
+        title: payload.title,
+        message: payload.body,
+        actionUrl: payload.url || '/dashboard/transactions',
+        metadata: {
+          transactionId: tx.id ?? null,
+          txType,
+          amount: numericAmount,
+          categoryName: tx.categoryName || null,
+          walletName: walletLabel,
+          destinationWalletName: tx.destinationWalletName || null,
+          description: tx.description || null,
+        },
+      }),
+      sendPushToUser(userId, payload),
+    ]);
   } catch (err: any) {
     console.error('[WebPush] Error sendTransactionNotification:', err?.message || err);
   }
@@ -154,7 +171,7 @@ export async function sendBudgetThresholdNotification(
     tzOffset?: unknown;
   }
 ): Promise<void> {
-  if (!ensureVapidConfigured() || !opts.categoryId) return;
+  if (!opts.categoryId) return;
 
   try {
     const user = await prisma.user.findUnique({
@@ -201,19 +218,53 @@ export async function sendBudgetThresholdNotification(
     const catName = budget.category?.name || 'Kategori';
 
     if (prevPct < 100 && currPct >= 100) {
-      await sendPushToUser(userId, {
-        title: `Anggaran ${catName} Melebihi Batas!`,
-        body: `Terpakai ${formatIdr(spentAfter)} dari batas ${formatIdr(limit)} (${Math.round(currPct)}%).`,
-        url: '/dashboard/budgets',
-        tag: `budget-over-${budget.id}-${year}-${month}`,
-      });
+      const title = `Anggaran ${catName} Melebihi Batas!`;
+      const body = `Terpakai ${formatIdr(spentAfter)} dari batas ${formatIdr(limit)} (${Math.round(currPct)}%).`;
+      await Promise.allSettled([
+        createAndEmitNotification(userId, {
+          type: 'BUDGET',
+          title,
+          message: body,
+          actionUrl: '/dashboard/budgets',
+          metadata: {
+            budgetId: budget.id,
+            categoryName: catName,
+            spent: spentAfter,
+            limit,
+            percentage: Math.round(currPct),
+          },
+        }),
+        sendPushToUser(userId, {
+          title,
+          body,
+          url: '/dashboard/budgets',
+          tag: `budget-over-${budget.id}-${year}-${month}`,
+        }),
+      ]);
     } else if (prevPct < 80 && currPct >= 80) {
-      await sendPushToUser(userId, {
-        title: `Anggaran ${catName} Mencapai ${Math.round(currPct)}%`,
-        body: `Terpakai ${formatIdr(spentAfter)} dari batas ${formatIdr(limit)}.`,
-        url: '/dashboard/budgets',
-        tag: `budget-warn-${budget.id}-${year}-${month}`,
-      });
+      const title = `Anggaran ${catName} Mencapai ${Math.round(currPct)}%`;
+      const body = `Terpakai ${formatIdr(spentAfter)} dari batas ${formatIdr(limit)}.`;
+      await Promise.allSettled([
+        createAndEmitNotification(userId, {
+          type: 'BUDGET',
+          title,
+          message: body,
+          actionUrl: '/dashboard/budgets',
+          metadata: {
+            budgetId: budget.id,
+            categoryName: catName,
+            spent: spentAfter,
+            limit,
+            percentage: Math.round(currPct),
+          },
+        }),
+        sendPushToUser(userId, {
+          title,
+          body,
+          url: '/dashboard/budgets',
+          tag: `budget-warn-${budget.id}-${year}-${month}`,
+        }),
+      ]);
     }
   } catch (err: any) {
     console.error('[WebPush] Error sendBudgetThresholdNotification:', err?.message || err);
@@ -292,20 +343,35 @@ export async function runDailyBillReminders(): Promise<number> {
         ? `Nominal ${formattedAmount} jatuh tempo hari ini. Ketuk untuk bayar.`
         : `Nominal ${formattedAmount} jatuh tempo tanggal ${sub.dueDate}.`;
 
-    const count = await sendPushToUser(sub.userId, {
-      title,
-      body,
-      url: '/dashboard/subscriptions',
-      tag: `bill-${sub.id}-${todayStr}`,
-    });
+    const [, count] = await Promise.all([
+      createAndEmitNotification(sub.userId, {
+        type: 'BILL',
+        title,
+        message: body,
+        actionUrl: '/dashboard/subscriptions',
+        metadata: {
+          subscriptionId: sub.id,
+          name: sub.name,
+          amount: Number(sub.amount || 0),
+          dueDate: sub.dueDate,
+          daysLeft,
+        },
+      }),
+      sendPushToUser(sub.userId, {
+        title,
+        body,
+        url: '/dashboard/subscriptions',
+        tag: `bill-${sub.id}-${todayStr}`,
+      }),
+    ]);
 
     if (count > 0) {
       sentNotifications += count;
-      await prisma.subscription.update({
-        where: { id: sub.id },
-        data: { lastNotifiedDate: todayStr },
-      });
     }
+    await prisma.subscription.update({
+      where: { id: sub.id },
+      data: { lastNotifiedDate: todayStr },
+    });
   }
 
   return sentNotifications;
@@ -357,20 +423,35 @@ export async function runDailyDebtReminders(): Promise<number> {
         : `Pengingat Jatuh Tempo (H-${daysLeft}): ${label}`;
     const body = `Sisa ${formatIdr(remaining)}. Ketuk untuk melihat detail.`;
 
-    const count = await sendPushToUser(debt.userId, {
-      title,
-      body,
-      url: '/dashboard/debts',
-      tag: `debt-${debt.id}-${todayStr}`,
-    });
+    const [, count] = await Promise.all([
+      createAndEmitNotification(debt.userId, {
+        type: 'DEBT',
+        title,
+        message: body,
+        actionUrl: '/dashboard/debts',
+        metadata: {
+          debtId: debt.id,
+          debtType: debt.type,
+          personName: debt.personName,
+          remainingAmount: remaining,
+          daysLeft,
+        },
+      }),
+      sendPushToUser(debt.userId, {
+        title,
+        body,
+        url: '/dashboard/debts',
+        tag: `debt-${debt.id}-${todayStr}`,
+      }),
+    ]);
 
     if (count > 0) {
       sentNotifications += count;
-      await prisma.debt.update({
-        where: { id: debt.id },
-        data: { lastNotifiedDate: todayStr },
-      });
     }
+    await prisma.debt.update({
+      where: { id: debt.id },
+      data: { lastNotifiedDate: todayStr },
+    });
   }
 
   return sentNotifications;
@@ -426,6 +507,19 @@ async function sendPeriodSummaryToSubscribers(
     const net = stats.income - stats.expense;
     const netPrefix = net >= 0 ? '+' : '-';
     const body = `${periodLabel}: Masuk +${formatIdr(stats.income)} • Keluar -${formatIdr(stats.expense)} (${netPrefix}${formatIdr(Math.abs(net))})`;
+
+    await createAndEmitNotification(userId, {
+      type: 'SUMMARY',
+      title,
+      message: body,
+      actionUrl: '/dashboard/stats',
+      metadata: {
+        periodLabel,
+        income: stats.income,
+        expense: stats.expense,
+        net,
+      },
+    });
 
     sentCount += await sendPushToUser(userId, {
       title,

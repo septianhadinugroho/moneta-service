@@ -37,6 +37,7 @@ model User {
   subscriptions     Subscription[]
   debts             Debt[]
   pushSubscriptions PushSubscription[]
+  notifications     Notification[]
 
   @@map("users")
 }
@@ -301,4 +302,34 @@ model PushSubscription {
   @@unique([userId, endpoint])
   @@index([userId])
   @@map("push_subscriptions")
+}
+
+// ------------------------------------------------------
+// 10. IN-APP REAL-TIME NOTIFICATION MODEL
+// ------------------------------------------------------
+enum NotificationType {
+  TRANSACTION
+  BUDGET
+  BILL
+  DEBT
+  SUMMARY
+  SYSTEM
+}
+
+model Notification {
+  id        Int              @id @default(autoincrement())
+  userId    Int              @map("user_id")
+  type      NotificationType @default(SYSTEM)
+  title     String           @db.VarChar(150)
+  message   String           @db.Text
+  isRead    Boolean          @default(false) @map("is_read")
+  actionUrl String?          @map("action_url") @db.VarChar(255)
+  metadata  Json?
+  createdAt DateTime         @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+  @@index([userId, type, createdAt])
+  @@map("notifications")
 }

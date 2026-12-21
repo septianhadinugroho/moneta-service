@@ -1,3 +1,4 @@
+import http from 'http';
 import express, { Application, Request, Response, NextFunction } from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -15,6 +16,7 @@ import subscriptionRoutes from './routes/subscriptionRoutes.js';
 import debtRoutes from './routes/debtRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import { startBillReminderScheduler } from './services/pushService.js';
+import { initSocketServer } from './services/socketService.js';
 
 dotenv.config();
 
@@ -50,7 +52,7 @@ app.use(
       // Jika tidak memenuhi syarat di atas -> Tolak
       return callback(new Error('CORS policy violation: Access denied'));
     },
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
     credentials: true
   })
@@ -99,7 +101,10 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   });
 });
 
-app.listen(PORT, () => {
+const httpServer = http.createServer(app);
+initSocketServer(httpServer, allowedOrigins);
+
+httpServer.listen(PORT, () => {
   console.log(`Server running securely on http://localhost:${PORT}`);
   startBillReminderScheduler();
 });

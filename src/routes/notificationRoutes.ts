@@ -1,8 +1,13 @@
 import { Router } from 'express';
 import { authenticateToken } from '../middlewares/authMiddleware.js';
 import {
+  deleteNotification,
   getNotificationPreferences,
+  getNotifications,
+  getUnreadCount,
   getVapidKey,
+  markAllNotificationsRead,
+  markNotificationRead,
   sendTestNotification,
   subscribePush,
   unsubscribePush,
@@ -11,6 +16,12 @@ import {
 
 const router = Router();
 router.use(authenticateToken);
+
+router.get('/', getNotifications);
+router.get('/unread-count', getUnreadCount);
+router.patch('/read-all', markAllNotificationsRead);
+router.patch('/:id/read', markNotificationRead);
+router.delete('/:id', deleteNotification);
 
 router.get('/vapid-public-key', getVapidKey);
 router.get('/preferences', getNotificationPreferences);

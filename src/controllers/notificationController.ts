@@ -1,4 +1,5 @@
 import { Response } from 'express';
+import { NotificationType } from '@prisma/client';
 import prisma from '../config/db.js';
 import { AuthenticatedRequest } from '../middlewares/authMiddleware.js';
 import {
@@ -6,6 +7,8 @@ import {
   isPushConfigured,
   sendPushToUser,
 } from '../services/pushService.js';
+import { createAndEmitNotification } from '../services/notificationInboxService.js';
+import { emitUnreadCountToUser } from '../services/socketService.js';
 
 export const getVapidKey = async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
   res.status(200).json({
@@ -172,33 +175,226 @@ export const sendTestNotification = async (
     return;
   }
 
-  if (!isPushConfigured()) {
-    res.status(503).json({
-      success: false,
-      message: 'VAPID keys belum dikonfigurasi di server.',
-    });
-    return;
-  }
-
   try {
-    const sent = await sendPushToUser(userId, {
-      title: 'Moneta Push Notification Aktif!',
-      body: 'Kamu akan menerima pengingat tagihan bulanan & notifikasi transaksi.',
-      url: '/dashboard',
-      tag: 'moneta-test',
+    const title = 'Moneta Notifikasi Real-Time Aktif!';
+    const body = 'Kamu akan menerima pengingat tagihan bulanan, batas anggaran & notifikasi transaksi secara real-time.';
+
+    await createAndEmitNotification(userId, {
+      type: 'SYSTEM',
+      title,
+      message: body,
+      actionUrl: '/dashboard',
+      metadata: { source: 'test-button' },
     });
 
-    if (sent === 0) {
-      res.status(400).json({
-        success: false,
-        message: 'Belum ada perangkat aktif yang terdaftar untuk user ini.',
+    let sent = 0;
+    if (isPushConfigured()) {
+      sent = await sendPushToUser(userId, {
+        title,
+        body,
+        url: '/dashboard',
+        tag: 'moneta-test',
       });
-      return;
     }
 
     res.status(200).json({
       success: true,
-      message: `Notifikasi uji berhasil dikirim ke ${sent} perangkat`,
+      message:
+        sent > 0
+          ? `Notifikasi real-time & push berhasil dikirim ke ${sent} perangkat`
+          : 'Notifikasi real-time berhasil dikirim ke kotak masuk aplikasi',
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const VALID_NOTIFICATION_TYPES = new Set<string>([
+  'TRANSACTION',
+  'BUDGET',
+  'BILL',
+  'DEBT',
+  'SUMMARY',
+  'SYSTEM',
+]);
+
+export const getNotifications = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  const userId = req.user?.id;
+  if (!userId) {
+    res.status(401).json({ success: false, message: 'Unauthorized' });
+    return;
+  }
+
+  try {
+    const rawType = String(req.query.type || 'ALL').toUpperCase();
+    const unreadOnly = String(req.query.unreadOnly || 'false') === 'true';
+    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+
+    const where: any = { userId };
+    if (rawType !== 'ALL' && VALID_NOTIFICATION_TYPES.has(rawType)) {
+      where.type = rawType as NotificationType;
+    }
+    if (unreadOnly) {
+      where.isRead = false;
+    }
+
+    const [notifications, unreadCount] = await Promise.all([
+      prisma.notification.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take: limit,
+      }),
+      prisma.notification.count({
+        where: { userId, isRead: false },
+      }),
+    ]);
+
+    res.status(200).json({
+      success: true,
+      data: notifications,
+      unreadCount,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const getUnreadCount = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  const userId = req.user?.id;
+  if (!userId) {
+    res.status(401).json({ success: false, message: 'Unauthorized' });
+    return;
+  }
+
+  try {
+    const unreadCount = await prisma.notification.count({
+      where: { userId, isRead: false },
+    });
+
+    res.status(200).json({
+      success: true,
+      unreadCount,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const markNotificationRead = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  const userId = req.user?.id;
+  const id = Number(req.params.id);
+  if (!userId) {
+    res.status(401).json({ success: false, message: 'Unauthorized' });
+    return;
+  }
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ success: false, message: 'ID notifikasi tidak valid' });
+    return;
+  }
+
+  try {
+    const existing = await prisma.notification.findFirst({
+      where: { id, userId },
+    });
+    if (!existing) {
+      res.status(404).json({ success: false, message: 'Notifikasi tidak ditemukan' });
+      return;
+    }
+
+    const updated = existing.isRead
+      ? existing
+      : await prisma.notification.update({
+          where: { id },
+          data: { isRead: true },
+        });
+
+    const unreadCount = await prisma.notification.count({
+      where: { userId, isRead: false },
+    });
+    emitUnreadCountToUser(userId, unreadCount);
+
+    res.status(200).json({
+      success: true,
+      data: updated,
+      unreadCount,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const markAllNotificationsRead = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  const userId = req.user?.id;
+  if (!userId) {
+    res.status(401).json({ success: false, message: 'Unauthorized' });
+    return;
+  }
+
+  try {
+    await prisma.notification.updateMany({
+      where: { userId, isRead: false },
+      data: { isRead: true },
+    });
+
+    emitUnreadCountToUser(userId, 0);
+
+    res.status(200).json({
+      success: true,
+      message: 'Semua notifikasi ditandai telah dibaca',
+      unreadCount: 0,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const deleteNotification = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  const userId = req.user?.id;
+  const id = Number(req.params.id);
+  if (!userId) {
+    res.status(401).json({ success: false, message: 'Unauthorized' });
+    return;
+  }
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ success: false, message: 'ID notifikasi tidak valid' });
+    return;
+  }
+
+  try {
+    const existing = await prisma.notification.findFirst({
+      where: { id, userId },
+    });
+    if (!existing) {
+      res.status(404).json({ success: false, message: 'Notifikasi tidak ditemukan' });
+      return;
+    }
+
+    await prisma.notification.delete({ where: { id } });
+
+    const unreadCount = await prisma.notification.count({
+      where: { userId, isRead: false },
+    });
+    emitUnreadCountToUser(userId, unreadCount);
+
+    res.status(200).json({
+      success: true,
+      message: 'Notifikasi dihapus',
+      unreadCount,
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
