@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticateToken } from '../middlewares/authMiddleware.js';
 import {
   deleteNotification,
+  deleteReadNotifications,
   getNotificationPreferences,
   getNotifications,
   getUnreadCount,
@@ -21,6 +22,7 @@ router.get('/', getNotifications);
 router.get('/unread-count', getUnreadCount);
 router.patch('/read-all', markAllNotificationsRead);
 router.patch('/:id/read', markNotificationRead);
+router.delete('/read', deleteReadNotifications);
 router.delete('/:id', deleteNotification);
 
 router.get('/vapid-public-key', getVapidKey);

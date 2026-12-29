@@ -1,6 +1,7 @@
 import type { Server as HttpServer } from 'http';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import jwt from 'jsonwebtoken';
+import { isOriginAllowed } from '../utils/cors.js';
 
 let io: SocketIOServer | null = null;
 
@@ -16,9 +17,7 @@ export function initSocketServer(httpServer: HttpServer, allowedOrigins: string[
     path: '/api/socket.io',
     cors: {
       origin: (origin, callback) => {
-        if (!origin) return callback(null, true);
-        if (allowedOrigins.includes(origin)) return callback(null, true);
-        if (origin.endsWith('.vercel.app')) return callback(null, true);
+        if (isOriginAllowed(origin, allowedOrigins)) return callback(null, true);
         return callback(new Error('CORS policy violation: Access denied'));
       },
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],

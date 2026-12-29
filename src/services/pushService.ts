@@ -462,6 +462,7 @@ export async function runDailyDebtReminders(): Promise<number> {
 let schedulerStarted = false;
 let lastWeeklySummaryDate: string | null = null;
 let lastMonthlySummaryDate: string | null = null;
+let lastNotificationCleanupDate: string | null = null;
 
 async function sendPeriodSummaryToSubscribers(
   startDate: Date,
@@ -577,6 +578,28 @@ export async function runMonthlySummaryNotifications(): Promise<number> {
 }
 
 /**
+ * Removes read in-app notifications older than 30 days once per local day.
+ */
+export async function cleanupOldNotifications(): Promise<number> {
+  const todayStr = getLocalTodayString(DEFAULT_WIB_OFFSET);
+  if (lastNotificationCleanupDate === todayStr) return 0;
+
+  const cutoffDate = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  const result = await prisma.notification.deleteMany({
+    where: {
+      isRead: true,
+      createdAt: { lt: cutoffDate },
+    },
+  });
+
+  lastNotificationCleanupDate = todayStr;
+  if (result.count > 0) {
+    console.log(`[NotificationCleanup] Menghapus ${result.count} notifikasi terbaca (>30 hari).`);
+  }
+  return result.count;
+}
+
+/**
  * Starts a daily scheduler for bill & debt reminders (from 08:00 WIB)
  * plus weekly (Sunday 19:00 WIB) & monthly (1st day 08:00 WIB) summaries.
  */
@@ -591,7 +614,11 @@ export function startBillReminderScheduler(): void {
     const wibDayOfMonth = wibNow.getUTCDate();
 
     if (wibHour >= 8) {
-      Promise.allSettled([runDailyBillReminders(), runDailyDebtReminders()]).catch((err) => {
+      Promise.allSettled([
+        runDailyBillReminders(),
+        runDailyDebtReminders(),
+        cleanupOldNotifications(),
+      ]).catch((err) => {
         console.error('[WebPush] Scheduler error:', err?.message || err);
       });
     }

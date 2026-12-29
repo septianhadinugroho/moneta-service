@@ -400,3 +400,34 @@ export const deleteNotification = async (
     res.status(500).json({ success: false, message: error.message });
   }
 };
+
+export const deleteReadNotifications = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  const userId = req.user?.id;
+  if (!userId) {
+    res.status(401).json({ success: false, message: 'Unauthorized' });
+    return;
+  }
+
+  try {
+    const result = await prisma.notification.deleteMany({
+      where: { userId, isRead: true },
+    });
+
+    const unreadCount = await prisma.notification.count({
+      where: { userId, isRead: false },
+    });
+    emitUnreadCountToUser(userId, unreadCount);
+
+    res.status(200).json({
+      success: true,
+      message: `${result.count} notifikasi terbaca dihapus`,
+      deletedCount: result.count,
+      unreadCount,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};

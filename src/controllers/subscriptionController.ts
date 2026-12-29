@@ -147,23 +147,65 @@ export const updateSubscription = async (req: AuthRequest, res: Response): Promi
       await verifyUserCategory(prisma, Number(categoryId), userId);
     }
 
-    const updatedSubscription = await prisma.subscription.update({
-      where: { id: Number(id) },
-      data: {
-        name: name !== undefined ? name : existingSub.name,
-        amount: amount !== undefined ? parseFloat(amount) : existingSub.amount,
-        frequency: frequency !== undefined ? frequency : existingSub.frequency,
-        dueDate: dueDate !== undefined ? Number(dueDate) : existingSub.dueDate,
-        walletId: walletId !== undefined ? (walletId ? Number(walletId) : null) : existingSub.walletId,
-        categoryId: categoryId !== undefined ? (categoryId ? Number(categoryId) : null) : existingSub.categoryId,
-        status: status !== undefined ? status : existingSub.status,
-        reminderDays: reminderDays !== undefined ? Number(reminderDays) : existingSub.reminderDays,
-        notes: notes !== undefined ? notes : existingSub.notes,
-      },
-      include: {
-        wallet: { select: { id: true, name: true, type: true } },
-        category: { select: { id: true, name: true, icon: true, color: true } },
-      },
+    const nextWalletId =
+      walletId !== undefined ? (walletId ? Number(walletId) : null) : existingSub.walletId;
+
+    const { month: currentMonth, year: currentYear } = getLocalDateParts(
+      new Date(),
+      req.body?.tzOffset ?? req.query?.tzOffset
+    );
+
+    const updatedSubscription = await prisma.$transaction(async (tx) => {
+      const updated = await tx.subscription.update({
+        where: { id: Number(id) },
+        data: {
+          name: name !== undefined ? name : existingSub.name,
+          amount: amount !== undefined ? parseFloat(amount) : existingSub.amount,
+          frequency: frequency !== undefined ? frequency : existingSub.frequency,
+          dueDate: dueDate !== undefined ? Number(dueDate) : existingSub.dueDate,
+          walletId: nextWalletId,
+          categoryId: categoryId !== undefined ? (categoryId ? Number(categoryId) : null) : existingSub.categoryId,
+          status: status !== undefined ? status : existingSub.status,
+          reminderDays: reminderDays !== undefined ? Number(reminderDays) : existingSub.reminderDays,
+          notes: notes !== undefined ? notes : existingSub.notes,
+        },
+        include: {
+          wallet: { select: { id: true, name: true, type: true } },
+          category: { select: { id: true, name: true, icon: true, color: true } },
+        },
+      });
+
+      // Jika dompet tagihan diubah dan bulan ini sudah dibayar, sinkronkan transaksi & saldo dompetnya
+      if (nextWalletId && nextWalletId !== existingSub.walletId) {
+        const currentPayment = await tx.subscriptionPayment.findUnique({
+          where: {
+            subscriptionId_month_year: {
+              subscriptionId: Number(id),
+              month: currentMonth,
+              year: currentYear,
+            },
+          },
+          include: { transaction: true },
+        });
+
+        if (currentPayment?.transaction && currentPayment.transaction.walletId !== nextWalletId) {
+          const paidTx = currentPayment.transaction;
+          await tx.wallet.update({
+            where: { id: paidTx.walletId },
+            data: { balance: { increment: paidTx.amount } },
+          });
+          await tx.wallet.update({
+            where: { id: nextWalletId },
+            data: { balance: { decrement: paidTx.amount } },
+          });
+          await tx.transaction.update({
+            where: { id: paidTx.id },
+            data: { walletId: nextWalletId },
+          });
+        }
+      }
+
+      return updated;
     });
 
     res.status(200).json({

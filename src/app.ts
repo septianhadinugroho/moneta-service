@@ -17,6 +17,8 @@ import debtRoutes from './routes/debtRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import { startBillReminderScheduler } from './services/pushService.js';
 import { initSocketServer } from './services/socketService.js';
+import { apiRateLimiter } from './middlewares/rateLimiter.js';
+import { isOriginAllowed } from './utils/cors.js';
 
 dotenv.config();
 
@@ -40,16 +42,7 @@ const allowedOrigins = [
 app.use(
   cors({
     origin: (origin, callback) => {
-      // 1. Bolehkan jika tidak ada origin (Postman/Server-to-Server)
-      if (!origin) return callback(null, true);
-
-      // 2. Bolehkan jika terdaftar di allowedOrigins
-      if (allowedOrigins.includes(origin)) return callback(null, true);
-
-      // 3. Bolehkan SEMUA domain Vercel (*.vercel.app) biar gak ke-block saat preview/deploy
-      if (origin.endsWith('.vercel.app')) return callback(null, true);
-
-      // Jika tidak memenuhi syarat di atas -> Tolak
+      if (isOriginAllowed(origin, allowedOrigins)) return callback(null, true);
       return callback(new Error('CORS policy violation: Access denied'));
     },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -70,7 +63,8 @@ app.get('/', (req: Request, res: Response) => {
   });
 });
 
-// 5. API Routes
+// 5. API Routes (Dilindungi Global Rate Limiter)
+app.use('/api', apiRateLimiter);
 app.use('/api/auth', authRoutes);
 app.use('/api', userRoutes);
 app.use('/api/wallets', walletRoutes)

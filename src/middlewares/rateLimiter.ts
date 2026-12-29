@@ -24,3 +24,15 @@ export const aiRateLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false
 });
+
+// Melindungi seluruh endpoint /api/* dari spam atau request flooding
+export const apiRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 menit
+  max: 300, // Maksimal 300 request per IP dalam 15 menit
+  message: {
+    success: false,
+    message: 'Terlalu banyak permintaan ke server. Silakan tunggu beberapa saat.'
+  },
+  standardHeaders: true,
+  legacyHeaders: false
+});
