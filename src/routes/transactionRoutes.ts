@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   getTransactions,
+  getTransactionById,
   createTransaction,
   updateTransaction,
   deleteTransaction,
@@ -13,6 +14,7 @@ const router = Router();
 router.use(authenticateToken);
 
 router.get('/', getTransactions);
+router.get('/:id', getTransactionById);
 router.post('/', createTransaction);
 router.post('/parse-ai', aiRateLimiter, parseTransactionAi);
 router.put('/:id', updateTransaction);

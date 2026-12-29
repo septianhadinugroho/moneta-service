@@ -87,6 +87,38 @@ export const getTransactions = async (req: Request, res: Response): Promise<void
   }
 };
 
+// 1B. GET SINGLE TRANSACTION BY ID
+export const getTransactionById = async (req: Request, res: Response): Promise<void> => {
+  const userId = (req as any).user.id;
+  const id = Number(req.params.id);
+
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ success: false, message: 'ID transaksi tidak valid' });
+    return;
+  }
+
+  try {
+    const transaction = await prisma.transaction.findFirst({
+      where: { id, userId },
+      include: {
+        wallet: { select: { id: true, name: true, color: true, type: true } },
+        destinationWallet: { select: { id: true, name: true, color: true, type: true } },
+        category: { select: { id: true, name: true, icon: true, color: true, type: true } },
+        subscriptionPayment: { select: { id: true, subscriptionId: true, month: true, year: true } },
+      },
+    });
+
+    if (!transaction) {
+      res.status(404).json({ success: false, message: 'Transaksi tidak ditemukan' });
+      return;
+    }
+
+    res.status(200).json({ success: true, data: transaction });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 // 2. CREATE TRANSACTION (INCOME, EXPENSE, & TRANSFER)
 export const createTransaction = async (req: Request, res: Response): Promise<void> => {
   const userId = (req as any).user.id;

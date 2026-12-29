@@ -115,26 +115,28 @@ export async function sendTransactionNotification(
     const label = tx.description || tx.categoryName || 'Transaksi';
     const walletLabel = tx.walletName || 'Dompet';
 
+    const detailUrl = tx.id ? `/dashboard/transactions/${tx.id}` : '/dashboard/transactions';
+
     let payload: PushPayload;
     if (txType === 'INCOME') {
       payload = {
         title: `Pemasukan +${formattedAmount}`,
         body: `${label} • ${walletLabel}`,
-        url: '/dashboard/transactions',
+        url: detailUrl,
         tag: tx.id ? `tx-${tx.id}` : 'tx-income',
       };
     } else if (txType === 'TRANSFER') {
       payload = {
         title: `Transfer ${formattedAmount}`,
         body: `${walletLabel} -> ${tx.destinationWalletName || 'Dompet Tujuan'}`,
-        url: '/dashboard/transactions',
+        url: detailUrl,
         tag: tx.id ? `tx-${tx.id}` : 'tx-transfer',
       };
     } else {
       payload = {
         title: `Pengeluaran -${formattedAmount}`,
         body: `${label} • ${walletLabel}`,
-        url: '/dashboard/transactions',
+        url: detailUrl,
         tag: tx.id ? `tx-${tx.id}` : 'tx-expense',
       };
     }
